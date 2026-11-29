@@ -1,272 +1,130 @@
-#!/bin/sh
-# 仿 ShellCrash 架构的 reF1nd 版 sing-box 极简裸核管理脚本 (精准适配 glibc/musl 与 -reF1nd 后缀)
+#!/bin/bash
 
-GH_PROXY="https://ghfast.top"
-PROTO="https://"
-DOMAIN="github.com"
-REPO_USER="reF1nd"
-REPO_NAME="sing-box-releases"
-
-BASE_DIR="/etc/sb_ref1nd"
-BIN_PATH="$BASE_DIR/sing-box"
-CONF_PATH="$BASE_DIR/config.json"
-SUB_FILE="$BASE_DIR/sub.url"
-
-mkdir -p "$BASE_DIR"
-
-# 拼接完整仓库根路径（防止浏览器扩展复制截断）
-REPO_BASE="${PROTO}${DOMAIN}/${REPO_USER}/${REPO_NAME}"
-
-gh_url() {
-    if [ -n "$GH_PROXY" ]; then
-        echo "${GH_PROXY}/$1"
-    else
-        echo "$1"
-    fi
-}
-
-# 自动注册全局快捷命令 sb
-SELF_PATH=$(readlink -f "$0" 2>/dev/null || echo "$0")
-if [ "$SELF_PATH" != "/usr/bin/sb" ] && [ -w "/usr/bin" ]; then
-    cp -f "$SELF_PATH" /usr/bin/sb
-    chmod +x /usr/bin/sb
+# 检查是否以 root 运行
+if [ "$(id -u)" -ne 0 ]; then
+    echo "错误：请先切换到 root 用户再运行（Ubuntu 请先输入 sudo -i）"
+    exit 1
 fi
 
-get_arch() {
-    case "$(uname -m)" in
-        x86_64|amd64) echo "amd64" ;;
-        aarch64|arm64) echo "arm64" ;;
-        armv7l) echo "armv7" ;;
-        *) echo "unsupported" ;;
-    esac
+# 自动安装为快捷命令 /usr/local/bin/sb
+SELF_PATH=$(readlink -f "$0")
+if [ "$SELF_PATH" != "/usr/local/bin/sb" ]; then
+    cp -f "$SELF_PATH" /usr/local/bin/sb
+    chmod +x /usr/local/bin/sb
+fi
+
+# 内部辅助函数：修正目录权限并重启服务
+sb_do_restart() {
+    mkdir -p /etc/sing-box
+    chown -R sing-box:sing-box /etc/sing-box 2>/dev/null || true
+    systemctl restart sing-box
 }
 
-# 自动识别系统运行库类型 (OpenWrt/Alpine 为 musl，Debian/Ubuntu 为 glibc)
-get_libc() {
-    if [ -f "/etc/openwrt_release" ] || ldd --version 2>&1 | grep -qi "musl"; then
-        echo "musl"
-    else
-        echo "glibc"
+# 1. 安装 / 升级
+sb_install() {
+    echo ">>> 开始安装 / 升级 sing-box..."
+    if ! command -v curl >/dev/null 2>&1; then
+        apt update && apt install -y curl
     fi
+
+    curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-box/stable/docs/installation/tools/install.sh | sed 's#https://github.com/#https://gh-proxy.com/https://github.com/#' | sh
+
+    systemctl enable sing-box
+    echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-sing-box.conf
+    sysctl --system >/dev/null
+    echo ">>> 安装 / 升级完成！"
 }
 
-# 1. 安装 / 升级 reF1nd 版 sing-box 裸核
-install_ref1nd_core() {
-    ARCH=$(get_arch)
-    LIBC=$(get_libc)
-    [ "$ARCH" = "unsupported" ] && { echo "❌ 不支持的 CPU 架构: $(uname -m)"; return 1; }
+# 2. 更新配置
+sb_update_config() {
+    mkdir -p /etc/sing-box
+    URL_FILE="/etc/sing-box/config.url"
+    CONF_FILE="/etc/sing-box/config.json"
+    TMP_FILE="/tmp/sing-box-test.json"
 
-    echo "🖥️ 检测到系统架构: ${ARCH} | 运行库: ${LIBC}"
-    echo "请选择要安装的 reF1nd 内核分支："
-    echo "  1. Stable 正式版 (推荐)"
-    echo "  2. Testing 测试版 (包含 alpha/beta/rc)"
-    printf "请输入数字 [1-2，默认 1]: "
-    read -r BRANCH_CHOICE
-
-    echo "🔍 正在检索 ${REPO_USER}/${REPO_NAME} 最新版本号..."
-    RELEASES_URL=$(gh_url "${REPO_BASE}/releases")
-    RELEASES_HTML=$(curl -fsSL --connect-timeout 15 "$RELEASES_URL" 2>/dev/null)
-    
-    if [ -z "$RELEASES_HTML" ] && [ -n "$GH_PROXY" ]; then
-        echo "⚠️ 加速节点检索超时，尝试直连..."
-        RELEASES_HTML=$(curl -fsSL --connect-timeout 15 "${REPO_BASE}/releases" 2>/dev/null)
-    fi
-
-    if [ -n "$RELEASES_HTML" ]; then
-        if [ "$BRANCH_CHOICE" = "2" ]; then
-            LATEST_TAG=$(echo "$RELEASES_HTML" | grep -oE 'releases/tag/v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)[^"'\'']*' | head -n1 | awk -F'/' '{print $NF}')
-        else
-            LATEST_TAG=$(echo "$RELEASES_HTML" | grep -oE 'releases/tag/v[0-9]+\.[0-9]+\.[0-9]+-reF1nd' | head -n1 | awk -F'/' '{print $NF}')
+    if [ ! -s "$URL_FILE" ]; then
+        read -rp "请输入你的 Sub-Store 订阅链接: " SUB_URL
+        if [ -z "$SUB_URL" ]; then
+            echo "错误：链接不能为空！"
+            return 1
         fi
+        echo "$SUB_URL" > "$URL_FILE"
     fi
 
-    if [ -z "$LATEST_TAG" ]; then
-        echo "⚠️ 自动解析未命中，请手动输入版本号（例如 1.14.6 或 v1.14.6-reF1nd）："
-        read -r INPUT_VER
-        [ -z "$INPUT_VER" ] && return 1
-        # 自动补全开头的 v 与结尾的 -reF1nd
-        case "$INPUT_VER" in
-            v*) LATEST_TAG="$INPUT_VER" ;;
-            *)  LATEST_TAG="v${INPUT_VER}" ;;
-        esac
-        case "$LATEST_TAG" in
-            *-reF1nd|*-alpha*|*-beta*|*-rc*) ;;
-            *) LATEST_TAG="${LATEST_TAG}-reF1nd" ;;
-        esac
+    SUB_URL=$(cat "$URL_FILE")
+    echo ">>> 正在下载最新配置..."
+    if ! curl -fsSL "$SUB_URL" -o "$TMP_FILE"; then
+        echo "错误：配置下载失败，已保留旧配置。"
+        rm -f "$TMP_FILE"
+        return 1
     fi
 
-    VER=${LATEST_TAG#v}
-    RAW_DOWNLOAD="${REPO_BASE}/releases/download/${LATEST_TAG}/sing-box-${VER}-linux-${ARCH}-${LIBC}.tar.gz"
-    DOWNLOAD_URL=$(gh_url "$RAW_DOWNLOAD")
-
-    echo "📌 锁定版本标签: ${LATEST_TAG}"
-    echo "📥 正在加速下载: ${DOWNLOAD_URL}"
-
-    if ! curl -fsSL --retry 3 -o /tmp/sb_ref1nd.tar.gz "$DOWNLOAD_URL"; then
-        echo "⚠️ 加速通道下载失败，尝试官方直连..."
-        curl -fsSL --retry 3 -o /tmp/sb_ref1nd.tar.gz "$RAW_DOWNLOAD" || { echo "❌ 下载失败，请检查版本号或网络连接！"; return 1; }
-    fi
-
-    rm -rf /tmp/sb_extract && mkdir -p /tmp/sb_extract
-    tar -xzf /tmp/sb_ref1nd.tar.gz -C /tmp/sb_extract
-
-    EXTRACTED_BIN=$(find /tmp/sb_extract -type f -name "sing-box" | head -n1)
-    [ -z "$EXTRACTED_BIN" ] && { echo "❌ 压缩包内未找到 sing-box 主程序！"; return 1; }
-
-    mv -f "$EXTRACTED_BIN" "$BIN_PATH"
-    chmod +x "$BIN_PATH"
-    rm -rf /tmp/sb_ref1nd.tar.gz /tmp/sb_extract
-
-    enable_ip_forward
-    setup_service
-    echo "✅ reF1nd 内核 (${LATEST_TAG}) 安装完成！"
-}
-
-enable_ip_forward() {
-    if [ -d "/etc/sysctl.d" ]; then
-        cat << 'EOF' > /etc/sysctl.d/99-sb-ref1nd.conf
-net.ipv4.ip_forward = 1
-net.ipv6.conf.all.forwarding = 1
-EOF
-        sysctl --system >/dev/null 2>&1
-    fi
-}
-
-setup_service() {
-    if [ -f "/etc/rc.common" ]; then
-        cat << 'EOF' > /etc/init.d/sb_ref1nd
-#!/bin/sh /etc/rc.common
-START=99
-STOP=10
-USE_PROCD=1
-
-start_service() {
-    [ ! -f "/etc/sb_ref1nd/config.json" ] && return 1
-    procd_open_instance
-    procd_set_param command /etc/sb_ref1nd/sing-box run -c /etc/sb_ref1nd/config.json -D /etc/sb_ref1nd
-    procd_set_param respawn
-    procd_set_param stdout 1
-    procd_set_param stderr 1
-    procd_close_instance
-}
-EOF
-        chmod +x /etc/init.d/sb_ref1nd
-        /etc/init.d/sb_ref1nd enable
-    elif command -v systemctl >/dev/null 2>&1; then
-        cat << 'EOF' > /etc/systemd/system/sb_ref1nd.service
-[Unit]
-Description=sing-box reF1nd service
-After=network.target nss-lookup.target network-online.target
-
-[Service]
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
-ExecStart=/etc/sb_ref1nd/sing-box run -c /etc/sb_ref1nd/config.json -D /etc/sb_ref1nd
-ExecReload=/bin/kill -HUP $MAINPID
-Restart=always
-RestartSec=5
-LimitNOFILE=infinity
-
-[Install]
-WantedBy=multi-user.target
-EOF
-        systemctl daemon-reload
-        systemctl enable sb_ref1nd
-    fi
-}
-
-update_config() {
-    [ ! -x "$BIN_PATH" ] && { echo "❌ 请先安装 reF1nd 内核 (选项 1)！"; return 1; }
-
-    if [ ! -s "$SUB_FILE" ]; then
-        printf "请输入 sing-box (reF1nd) 配置文件或 Sub-Store 订阅链接: "
-        read -r INPUT_URL
-        [ -z "$INPUT_URL" ] && { echo "❌ 链接不能为空！"; return 1; }
-        echo "$INPUT_URL" > "$SUB_FILE"
-    fi
-
-    URL=$(cat "$SUB_FILE")
-    echo "📥 正在拉取最新配置..."
-    curl -fsSL --retry 3 -o /tmp/sb_ref1nd_test.json "$URL" || { echo "❌ 配置下载失败，已保留旧配置！"; return 1; }
-
-    echo "🔍 正在使用 reF1nd 内核校验配置语法..."
-    if "$BIN_PATH" check -c /tmp/sb_ref1nd_test.json; then
-        mv -f /tmp/sb_ref1nd_test.json "$CONF_PATH"
-        echo "✅ 语法校验通过！正在重启服务..."
-        control_service restart
+    echo ">>> 正在检查配置语法..."
+    if sing-box check -c "$TMP_FILE"; then
+        mv -f "$TMP_FILE" "$CONF_FILE"
+        sb_do_restart
+        echo ">>> 配置检查通过！已更新并重启 sing-box。"
     else
-        rm -f /tmp/sb_ref1nd_test.json
-        echo "❌ 新配置校验不通过！已自动丢弃并保留原配置，网络不受影响。"
+        echo "错误：新配置语法检查不通过！已保留旧配置，服务未受影响。"
+        rm -f "$TMP_FILE"
         return 1
     fi
 }
 
-control_service() {
-    ACTION="$1"
-    if [ -f "/etc/init.d/sb_ref1nd" ]; then
-        /etc/init.d/sb_ref1nd "$ACTION"
-    elif command -v systemctl >/dev/null 2>&1; then
-        systemctl "$ACTION" sb_ref1nd
-    fi
-    echo ">>> 服务已执行: $ACTION"
+# 3. 重启
+sb_restart_menu() {
+    echo ">>> 正在赋权并重启 sing-box..."
+    sb_do_restart
+    echo ">>> 重启完成！"
 }
 
-show_status() {
-    if pgrep -f "$BIN_PATH" >/dev/null 2>&1; then
-        echo "🟢 运行状态: 运行中 (PID: $(pgrep -f "$BIN_PATH"))"
-        echo "📌 当前内核: $("$BIN_PATH" version | head -n1)"
-    else
-        echo "🔴 运行状态: 未运行"
-    fi
-    echo "----------------------------------------"
-    if command -v journalctl >/dev/null 2>&1; then
-        journalctl -u sb_ref1nd -n 25 --no-pager
-    else
-        logread -e sing-box | tail -n 25
-    fi
+# 4. 看日志
+sb_view_logs() {
+    echo ">>> 最近 50 条运行日志："
+    journalctl -u sing-box -n 50 --no-pager
 }
 
-enable_cron() {
-    if [ -d "/etc/cron.d" ]; then
-        echo "0 4 * * * root /usr/bin/sb update" > /etc/cron.d/sb_ref1nd
-        chmod 644 /etc/cron.d/sb_ref1nd
-    else
-        (crontab -l 2>/dev/null | grep -v "/usr/bin/sb update"; echo "0 4 * * * /usr/bin/sb update") | crontab -
+# 5. 开启每天 4 点自动更新配置
+sb_enable_cron() {
+    echo ">>> 正在配置每天 4 点自动更新..."
+    if ! command -v crontab >/dev/null 2>&1; then
+        apt update && apt install -y cron
+        systemctl enable cron
+        systemctl start cron
     fi
-    echo "✅ 已开启每天凌晨 04:00 自动更新订阅配置！"
+    echo "0 4 * * * root /usr/local/bin/sb update" > /etc/cron.d/sing-box
+    chmod 644 /etc/cron.d/sing-box
+    echo ">>> 已开启！每天凌晨 4 点将自动更新配置。"
 }
 
+# 支持命令行直接运行 sb update
 if [ "$1" = "update" ]; then
-    update_config
+    sb_update_config
     exit $?
 fi
 
+# 数字交互菜单
 while true; do
     echo ""
-    echo "=========================================="
-    echo "   sing-box (reF1nd 裸核) 轻量控制台"
-    echo "=========================================="
-    echo "  1. 安装 / 升级 reF1nd 内核 (自动识别 glibc/musl)"
-    echo "  2. 导入 / 更新订阅配置 (带语法校验)"
-    echo "  3. 清除并重设订阅链接"
-    echo "  4. 启动 / 重启服务"
-    echo "  5. 停止服务"
-    echo "  6. 查看运行状态与最近日志"
-    echo "  7. 开启每天 04:00 自动更新配置"
-    echo "  0. 退出 (输入 sb 可随时重新打开)"
-    echo "=========================================="
-    printf "请选择操作 [0-7]: "
-    read -r CHOICE
+    echo "=============================="
+    echo "     sing-box 极简管理菜单"
+    echo "=============================="
+    echo "  1. 安装 / 升级"
+    echo "  2. 更新配置"
+    echo "  3. 重启"
+    echo "  4. 看日志"
+    echo "  5. 开启每天 4 点自动更新配置"
+    echo "  0. 退出"
+    echo "=============================="
+    read -rp "请输入数字 [0-5]: " choice
     echo ""
-    case "$CHOICE" in
-        1) install_ref1nd_core ;;
-        2) update_config ;;
-        3) rm -f "$SUB_FILE" && echo "✅ 已清除旧订阅链接，请重新执行选项 2。" ;;
-        4) control_service restart ;;
-        5) control_service stop ;;
-        6) show_status ;;
-        7) enable_cron ;;
+    case "$choice" in
+        1) sb_install ;;
+        2) sb_update_config ;;
+        3) sb_restart_menu ;;
+        4) sb_view_logs ;;
+        5) sb_enable_cron ;;
         0) exit 0 ;;
-        *) echo "无效选项，请输入 0-7。" ;;
+        *) echo "输入无效，请输入 0 到 5 之间的数字。" ;;
     esac
 done
