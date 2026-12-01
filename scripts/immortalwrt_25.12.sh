@@ -25,6 +25,7 @@ rm -rf feeds/luci/applications/luci-app-daed
 rm -rf feeds/packages/net/daed
 rm -rf feeds/packages/utils/coremark
 rm -rf feeds/packages/lang/node/node
+rm -rf feeds/packages/lang/rust
 #rm -rf feeds/packages/lang/golang
 rm -rf feeds/packages/net/{xray-core,v2ray-geodata,sing-box,chinadns-ng,dns2socks,hysteria,ipt2socks,microsocks,naiveproxy,shadowsocks-libev,shadowsocks-rust,shadowsocksr-libev,simple-obfs,tcping,trojan-plus,tuic-client,v2ray-plugin,xray-plugin,geoview,shadow-tls}
 #rm -rf feeds/luci/applications/luci-app-netdata
@@ -102,8 +103,9 @@ function git_sparse_clone() {
   echo ">> 任务结束。"
 }
 
-# 4. 更新 golang 1.26 版本
-#git clone --depth=1 -b 26.x https://github.com/sbwml/packages_lang_golang feeds/packages/lang/golang
+# 4. 更新 golang 和 rust
+#git clone --depth=1 -b 27.x https://github.com/sbwml/packages_lang_golang feeds/packages/lang/golang
+git clone https://github.com/sbwml/packages_lang_rust feeds/packages/lang/rust
 
 # 5. 主题与常规插件
 # 添加dockerman主题
@@ -117,7 +119,7 @@ sed -i 's/"admin/"admin\/services/g' feeds/luci/applications/luci-app-dockerman/
 #git clone --depth=1 -b main https://github.com/kenzok8/openwrt-clashoo package/openwrt-clashoo
 # 添加QiuSimons大鹅
 #git clone --depth=1 -b kix https://github.com/QiuSimons/luci-app-dae package/openwrt-dae
-git clone --depth=1 -b master https://github.com/QiuSimons/luci-app-honk package/openwrt-honk
+git clone --depth=1 -b master https://github.com/QiuSimons/luci-app-daeuniverse package/openwrt-daeuniverse
 git clone https://github.com/QiuSimons/vmlinux-btf package/vmlinux-btf
 # 添加homeproxy
 #git_sparse_clone v5 https://github.com/sbwml/openwrt_helloworld sing-box luci-app-homeproxy
@@ -147,6 +149,21 @@ git_sparse_clone main https://github.com/Openwrt-Passwall/openwrt-passwall-packa
 git clone --depth=1 -b main https://github.com/sirpdboy/luci-app-partexp package/partexp
 # 预编译 node
 git clone --depth=1 -b packages-25.12 https://github.com/sbwml/feeds_packages_lang_node-prebuilt feeds/packages/lang/node/node
+# 添加FlowCone
+git clone https://github.com/QiuSimons/FlowCone package/FlowCone
+git clone https://github.com/muink/luci-app-natmapt package/luci-app-natmapt
+git clone https://github.com/muink/openwrt-natmapt package/openwrt-natmapt
+git clone https://github.com/muink/openwrt-stuntman package/openwrt-natmapt
+# 强制剥离 FlowCone 链接器中的 ccache 前缀（无视全局 CCACHE 状态）
+FLOWCONE_MK="package/FlowCone/openwrt/flowcone/Makefile"
+if [ -f "$FLOWCONE_MK" ]; then
+    sed -i 's/LINKER="$(TARGET_CC)"/LINKER="$(TARGET_CROSS)gcc"/g' "$FLOWCONE_MK"
+    sed -i 's/CC_$(RUST_TARGET_UPPER)="$(TARGET_CC)"/CC_$(RUST_TARGET_UPPER)="$(TARGET_CROSS)gcc"/g' "$FLOWCONE_MK"
+    sed -i 's/CXX_$(RUST_TARGET_UPPER)="$(TARGET_CXX)"/CXX_$(RUST_TARGET_UPPER)="$(TARGET_CROSS)g++"/g' "$FLOWCONE_MK"
+    echo "✅ 已强制修正 FlowCone Makefile 链接器"
+else
+    echo "⚠️ 未找到 $FLOWCONE_MK，请检查 FlowCone 仓库存放路径！"
+fi
 # 添加taskplan定时设置插件
 #git_sparse_clone main https://github.com/sirpdboy/luci-app-taskplan luci-app-taskplan
 # 添加设备关机功能
