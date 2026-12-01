@@ -22,17 +22,49 @@ sb_do_restart() {
 
 # 1. 安装 / 升级
 sb_install() {
-    echo ">>> 开始安装 / 升级 sing-box..."
+    echo ">>> [1/4] 正在通过当前代理通道获取官方安装脚本..."
     if ! command -v curl >/dev/null 2>&1; then
-        apt update && apt install -y curl
+        apt-get update && apt-get install -y curl
     fi
 
-    curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-box/stable/docs/installation/tools/install.sh | sed 's#https://github.com/#https://gh-proxy.com/https://github.com/#' | sh
+    # 1. 区分稳定版与测试版参数
+    local branch="stable"
+    local beta_flag=""
+    if [ "$1" = "--beta" ]; then
+        branch="dev-next"
+        beta_flag="--beta"
+    fi
 
-    systemctl enable sing-box
+    # 2. 趁着 TUN 代理还在正常运行，直接走官方源下载脚本（不经过第三方镜像，避免限流）
+    local tmp_script="/tmp/sb_install.sh"
+    if ! curl -fsSL "https://githubusercontent.com{branch}/docs/installation/tools/install.sh" -o "$tmp_script"; then
+        echo ">>> 下载官方安装脚本失败！请检查当前 TUN 代理节点是否正常联网。"
+        return 1
+    fi
+
+    # 3. 停止 sing-box 服务，避免覆盖二进制文件时产生文件占用或路由冲突
+    echo ">>> [2/4] 临时停止 sing-box 服务以准备覆盖安装..."
+    systemctl stop sing-box
+
+    # 4. 执行安装（若安装失败，确保重新拉起旧版服务以免断网）
+    echo ">>> [3/4] 正在安装 / 升级 sing-box..."
+    if ! sh "$tmp_script" $beta_flag; then
+        echo ">>> 警告：安装过程出错！正在恢复原有 sing-box 服务..."
+        rm -f "$tmp_script"
+        systemctl start sing-box
+        return 1
+    fi
+    rm -f "$tmp_script"
+
+    # 5. 确保转发开启并重新启动新版本服务
+    echo ">>> [4/4] 重新启动 sing-box 服务..."
+    systemctl enable sing-box >/dev/null 2>&1
     echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-sing-box.conf
-    sysctl --system >/dev/null
-    echo ">>> 安装 / 升级完成！"
+    sysctl --system >/dev/null 2>&1
+    systemctl restart sing-box
+
+    echo ">>> 升级完成！当前运行版本："
+    sing-box version
 }
 
 # 2. 更新配置
