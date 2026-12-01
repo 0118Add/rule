@@ -112,8 +112,8 @@ sb_restart_menu() {
 
 # 4. 看日志
 sb_view_logs() {
-    echo ">>> 最近 50 条运行日志："
-    journalctl -u sing-box -n 50 --no-pager
+    echo ">>> 正在实时滚动输出 sing-box 运行日志 (按 Ctrl+C 退出)："
+    journalctl -u sing-box -n 20 -f
 }
 
 # 5. 开启每天 4 点自动更新配置
