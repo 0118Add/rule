@@ -153,7 +153,7 @@ git clone --depth=1 -b packages-25.12 https://github.com/sbwml/feeds_packages_la
 git clone https://github.com/QiuSimons/FlowCone package/FlowCone
 git clone https://github.com/muink/luci-app-natmapt package/luci-app-natmapt
 git clone https://github.com/muink/openwrt-natmapt package/openwrt-natmapt
-git clone https://github.com/muink/openwrt-stuntman package/openwrt-natmapt
+git clone https://github.com/muink/openwrt-stuntman package/openwrt-stuntman
 # 强制剥离 FlowCone 链接器中的 ccache 前缀（无视全局 CCACHE 状态）
 FLOWCONE_MK="package/FlowCone/openwrt/flowcone/Makefile"
 if [ -f "$FLOWCONE_MK" ]; then
