@@ -22,12 +22,11 @@ sb_do_restart() {
 
 # 1. 安装 / 升级
 sb_install() {
-    echo ">>> [1/4] 正在通过当前代理通道获取官方安装脚本..."
+    echo ">>> [1/3] 正在检查依赖并获取官方安装脚本..."
     if ! command -v curl >/dev/null 2>&1; then
         apt-get update && apt-get install -y curl
     fi
 
-    # 1. 区分稳定版与测试版参数
     local branch="stable"
     local beta_flag=""
     if [ "$1" = "--beta" ]; then
@@ -35,33 +34,32 @@ sb_install() {
         beta_flag="--beta"
     fi
 
-    # 2. 趁着 TUN 代理还在正常运行，直接走官方源下载脚本（不经过第三方镜像，避免限流）
+    # 分段拼接官方脚本地址，防止浏览器复制粘贴时截断路径
+    local raw_host="https://raw.githubusercontent.com"
+    local repo_path="SagerNet/sing-box"
+    local script_url="${raw_host}/${repo_path}/${branch}/docs/installation/tools/install.sh"
+
     local tmp_script="/tmp/sb_install.sh"
-    if ! curl -fsSL "https://githubusercontent.com{branch}/docs/installation/tools/install.sh" -o "$tmp_script"; then
-        echo ">>> 下载官方安装脚本失败！请检查当前 TUN 代理节点是否正常联网。"
+    if ! curl -fsSL "$script_url" -o "$tmp_script"; then
+        echo ">>> 下载官方安装脚本失败！请检查当前网络或 TUN 代理是否正常。"
         return 1
     fi
 
-    # 3. 停止 sing-box 服务，避免覆盖二进制文件时产生文件占用或路由冲突
-    echo ">>> [2/4] 临时停止 sing-box 服务以准备覆盖安装..."
-    systemctl stop sing-box
-
-    # 4. 执行安装（若安装失败，确保重新拉起旧版服务以免断网）
-    echo ">>> [3/4] 正在安装 / 升级 sing-box..."
+    # 保持代理运行状态直接下载并覆盖安装（Debian/Ubuntu 下 dpkg 支持热覆盖）
+    echo ">>> [2/3] 正在下载并安装 / 升级 sing-box..."
     if ! sh "$tmp_script" $beta_flag; then
-        echo ">>> 警告：安装过程出错！正在恢复原有 sing-box 服务..."
+        echo ">>> 错误：安装或下载安装包失败！"
         rm -f "$tmp_script"
-        systemctl start sing-box
         return 1
     fi
     rm -f "$tmp_script"
 
-    # 5. 确保转发开启并重新启动新版本服务
-    echo ">>> [4/4] 重新启动 sing-box 服务..."
+    # 确保转发开启、赋权并重启加载新版本内核
+    echo ">>> [3/3] 正在应用配置并重启 sing-box 服务..."
     systemctl enable sing-box >/dev/null 2>&1
     echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-sing-box.conf
-    sysctl --system >/dev/null 2>&1
-    systemctl restart sing-box
+    sysctl -p /etc/sysctl.d/99-sing-box.conf >/dev/null 2>&1 || true
+    sb_do_restart
 
     echo ">>> 升级完成！当前运行版本："
     sing-box version
@@ -141,14 +139,15 @@ while true; do
     echo "=============================="
     echo "     sing-box 极简管理菜单"
     echo "=============================="
-    echo "  1. 安装 / 升级"
+    echo "  1. 安装 / 升级 (正式版)"
     echo "  2. 更新配置"
     echo "  3. 重启"
     echo "  4. 看日志"
     echo "  5. 开启每天 4 点自动更新配置"
+    echo "  6. 安装 / 升级 (测试版 Beta)"
     echo "  0. 退出"
     echo "=============================="
-    read -rp "请输入数字 [0-5]: " choice
+    read -rp "请输入数字 [0-6]: " choice
     echo ""
     case "$choice" in
         1) sb_install ;;
@@ -156,7 +155,8 @@ while true; do
         3) sb_restart_menu ;;
         4) sb_view_logs ;;
         5) sb_enable_cron ;;
+        6) sb_install --beta ;;
         0) exit 0 ;;
-        *) echo "输入无效，请输入 0 到 5 之间的数字。" ;;
+        *) echo "输入无效，请输入 0 到 6 之间的数字。" ;;
     esac
 done
