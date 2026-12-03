@@ -12,13 +12,13 @@ if [ "$SELF_PATH" != "/usr/local/bin/sb" ]; then
 fi
 
 sb_do_restart() {
-    mkdir -p /etc/sing-box
+    mkdir -p /etc/sing-box /var/lib/sing-box
     id -u sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box
-    chown -R sing-box:sing-box /etc/sing-box 2>/dev/null || true
+    chown -R sing-box:sing-box /etc/sing-box /var/lib/sing-box 2>/dev/null || true
     systemctl restart sing-box
 }
 
-# 1 & 6. 安装 / 升级 reF1nd 版内核（支持正式版与测试版，自动下载解压覆盖）
+# 1 & 5. 安装 / 升级 reF1nd 版内核（支持正式版与测试版）
 sb_install() {
     echo ">>> [1/3] 正在检查环境与系统架构..."
     if ! command -v curl >/dev/null 2>&1; then
@@ -31,7 +31,6 @@ sb_install() {
     local is_beta="false"
     [ "$1" = "--beta" ] && is_beta="true"
 
-    # 分段拼接路径，防止浏览器插件截断 URL
     local gh_web="https://github.com"
     local gh_proxy="https://gh-proxy.com"
     local repo="reF1nd/sing-box-releases"
@@ -90,13 +89,12 @@ sb_install() {
     chmod +x /usr/bin/sing-box
     rm -rf "$tmp_pkg" /tmp/sb_ref1nd_extract
 
-    # 若为首次全新安装（无 service 文件），自动创建用户与 systemd 守护服务
     id -u sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box
     if [ ! -f "/etc/systemd/system/sing-box.service" ] && [ ! -f "/lib/systemd/system/sing-box.service" ]; then
         cat > /etc/systemd/system/sing-box.service <<'UNIT'
 [Unit]
 Description=sing-box service (reF1nd)
-Documentation=https://sagernet.org
+Documentation=https://sing-box.sagernet.org
 After=network.target nss-lookup.target network-online.target
 
 [Service]
@@ -127,38 +125,23 @@ UNIT
     sing-box version
 }
 
-# 2. 更新配置
-sb_update_config() {
+# 2. 应用手动上传的配置
+sb_apply_manual_config() {
     mkdir -p /etc/sing-box
-    URL_FILE="/etc/sing-box/config.url"
     CONF_FILE="/etc/sing-box/config.json"
-    TMP_FILE="/tmp/sing-box-test.json"
 
-    if [ ! -s "$URL_FILE" ]; then
-        read -rp "请输入你的 Sub-Store 订阅链接: " SUB_URL
-        if [ -z "$SUB_URL" ]; then
-            echo "错误：链接不能为空！"
-            return 1
-        fi
-        echo "$SUB_URL" > "$URL_FILE"
-    fi
-
-    SUB_URL=$(cat "$URL_FILE")
-    echo ">>> 正在下载最新配置..."
-    if ! curl -fsSL "$SUB_URL" -o "$TMP_FILE"; then
-        echo "错误：配置下载失败，已保留旧配置。"
-        rm -f "$TMP_FILE"
+    if [ ! -s "$CONF_FILE" ]; then
+        echo "错误：未检测到配置文件！"
+        echo "请先将你的配置文件上传并保存为：/etc/sing-box/config.json"
         return 1
     fi
 
-    echo ">>> 正在检查配置语法..."
-    if sing-box check -c "$TMP_FILE"; then
-        mv -f "$TMP_FILE" "$CONF_FILE"
+    echo ">>> 正在检查 /etc/sing-box/config.json 语法..."
+    if sing-box check -c "$CONF_FILE"; then
         sb_do_restart
-        echo ">>> 配置检查通过！已更新并重启 sing-box。"
+        echo ">>> 配置检查通过！已自动修正 sing-box 用户权限并重启服务。"
     else
-        echo "错误：新配置语法检查不通过！已保留旧配置，服务未受影响。"
-        rm -f "$TMP_FILE"
+        echo "错误：配置文件语法检查不通过！请修改后重新上传。"
         return 1
     fi
 }
@@ -176,47 +159,27 @@ sb_view_logs() {
     journalctl -u sing-box -n 20 -f
 }
 
-# 5. 开启每天 4 点自动更新配置
-sb_enable_cron() {
-    echo ">>> 正在配置每天 4 点自动更新..."
-    if ! command -v crontab >/dev/null 2>&1; then
-        apt update && apt install -y cron
-        systemctl enable cron
-        systemctl start cron
-    fi
-    echo "0 4 * * * root /usr/local/bin/sb update" > /etc/cron.d/sing-box
-    chmod 644 /etc/cron.d/sing-box
-    echo ">>> 已开启！每天凌晨 4 点将自动更新配置。"
-}
-
-if [ "$1" = "update" ]; then
-    sb_update_config
-    exit $?
-fi
-
 while true; do
     echo ""
     echo "=============================="
     echo "  sing-box (reF1nd) 管理菜单"
     echo "=============================="
     echo "  1. 安装 / 升级 (reF1nd 正式版)"
-    echo "  2. 更新配置"
-    echo "  3. 重启"
-    echo "  4. 看日志"
-    echo "  5. 开启每天 4 点自动更新配置"
-    echo "  6. 安装 / 升级 (reF1nd 测试版)"
+    echo "  2. 应用手动上传的配置 (/etc/sing-box/config.json)"
+    echo "  3. 重启服务"
+    echo "  4. 查看实时日志"
+    echo "  5. 安装 / 升级 (reF1nd 测试版)"
     echo "  0. 退出"
     echo "=============================="
-    read -rp "请输入数字 [0-6]: " choice
+    read -rp "请输入数字 [0-5]: " choice
     echo ""
     case "$choice" in
         1) sb_install ;;
-        2) sb_update_config ;;
+        2) sb_apply_manual_config ;;
         3) sb_restart_menu ;;
         4) sb_view_logs ;;
-        5) sb_enable_cron ;;
-        6) sb_install --beta ;;
+        5) sb_install --beta ;;
         0) exit 0 ;;
-        *) echo "输入无效，请输入 0 到 6 之间的数字。" ;;
+        *) echo "输入无效，请输入 0 到 5 之间的数字。" ;;
     esac
 done
