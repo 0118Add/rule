@@ -21,8 +21,8 @@ sb_do_restart() {
 # 1 & 5. 安装 / 升级 reF1nd 版内核（支持正式版与测试版）
 sb_install() {
     echo ">>> [1/3] 正在检查环境与系统架构..."
-    if ! command -v curl >/dev/null 2>&1; then
-        apt-get update && apt-get install -y curl
+    if ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
+        apt-get update && apt-get install -y curl git
     fi
 
     local arch
@@ -34,22 +34,35 @@ sb_install() {
     local gh_web="https://github.com"
     local gh_proxy="https://gh-proxy.com"
     local repo="reF1nd/sing-box-releases"
+    local git_url="${gh_web}/${repo}.git"
 
     echo ">>> 正在检索 reF1nd 最新版本号..."
-    local releases_html
-    releases_html=$(curl -fsSL --connect-timeout 8 "${gh_web}/${repo}/releases" 2>/dev/null || \
-                    curl -fsSL --connect-timeout 10 "${gh_proxy}/${gh_web}/${repo}/releases" 2>/dev/null)
+    local tags_list
+    tags_list=$(git ls-remote --tags --refs "$git_url" 2>/dev/null || \
+                git ls-remote --tags --refs "${gh_proxy}/${git_url}" 2>/dev/null)
 
     local target_tag=""
-    if [ "$is_beta" = "true" ]; then
-        target_tag=$(echo "$releases_html" | grep -oE 'tag/v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+-reF1nd' | head -n 1 | sed 's|tag/||')
-    else
-        target_tag=$(echo "$releases_html" | grep -oE 'tag/v[0-9]+\.[0-9]+\.[0-9]+-reF1nd' | head -n 1 | sed 's|tag/||')
+    if [ -n "$tags_list" ]; then
+        if [ "$is_beta" = "true" ]; then
+            target_tag=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+-reF1nd$' | sort -V | tail -n 1)
+        else
+            target_tag=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-reF1nd$' | sort -V | tail -n 1)
+        fi
     fi
 
+    # 兜底机制：若极端网络下仍未拉取到标签，允许手动输入
     if [ -z "$target_tag" ]; then
-        echo ">>> 获取版本号失败，请检查网络连接！"
-        return 1
+        echo ">>> 自动检索未命中，请手动输入版本号（例如 1.14.6 或 v1.14.6-reF1nd）："
+        read -rp "版本号: " input_ver
+        [ -z "$input_ver" ] && return 1
+        case "$input_ver" in
+            v*) target_tag="$input_ver" ;;
+            *)  target_tag="v${input_ver}" ;;
+        esac
+        case "$target_tag" in
+            *-reF1nd) ;;
+            *) target_tag="${target_tag}-reF1nd" ;;
+        esac
     fi
 
     local ver=${target_tag#v}
