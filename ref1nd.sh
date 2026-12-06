@@ -138,23 +138,57 @@ UNIT
     sing-box version
 }
 
-# 2. 应用手动上传的配置
-sb_apply_manual_config() {
+# 2. 从 GitHub 远程下载并更新配置
+sb_update_config() {
     mkdir -p /etc/sing-box
+    URL_FILE="/etc/sing-box/config.url"
     CONF_FILE="/etc/sing-box/config.json"
+    TMP_FILE="/tmp/sing-box-test.json"
+    GH_PROXY="https://gh-proxy.com"
 
-    if [ ! -s "$CONF_FILE" ]; then
-        echo "错误：未检测到配置文件！"
-        echo "请先将你的配置文件上传并保存为：/etc/sing-box/config.json"
-        return 1
+    if [ -s "$URL_FILE" ]; then
+        SAVED_URL=$(cat "$URL_FILE")
+        echo "当前已保存的配置链接: $SAVED_URL"
+        read -rp "直接按回车使用此链接，或粘贴新的 GitHub Raw 链接替换: " NEW_URL
+        if [ -n "$NEW_URL" ]; then
+            echo "$NEW_URL" > "$URL_FILE"
+        fi
+    else
+        read -rp "请输入你的 GitHub 配置文件 Raw 链接: " SUB_URL
+        if [ -z "$SUB_URL" ]; then
+            echo "错误：链接不能为空！"
+            return 1
+        fi
+        echo "$SUB_URL" > "$URL_FILE"
     fi
 
-    echo ">>> 正在检查 /etc/sing-box/config.json 语法..."
-    if sing-box check -c "$CONF_FILE"; then
+    TARGET_URL=$(cat "$URL_FILE")
+    echo ">>> 正在从 GitHub 下载配置文件..."
+
+    # 优先直连下载；若超时且为 GitHub 链接，自动切换加速通道兜底
+    if ! curl -fsSL --connect-timeout 10 "$TARGET_URL" -o "$TMP_FILE" 2>/dev/null; then
+        if echo "$TARGET_URL" | grep -qE '^https://(raw\.githubusercontent\.com|github\.com)/'; then
+            echo ">>> 直连超时，自动切换至加速通道下载..."
+            if ! curl -fsSL --connect-timeout 15 "${GH_PROXY}/${TARGET_URL}" -o "$TMP_FILE"; then
+                echo "错误：配置下载失败（直连与加速均未成功），已保留旧配置。"
+                rm -f "$TMP_FILE"
+                return 1
+            fi
+        else
+            echo "错误：配置下载失败，已保留旧配置。"
+            rm -f "$TMP_FILE"
+            return 1
+        fi
+    fi
+
+    echo ">>> 正在检查配置语法..."
+    if sing-box check -c "$TMP_FILE"; then
+        mv -f "$TMP_FILE" "$CONF_FILE"
         sb_do_restart
-        echo ">>> 配置检查通过！已自动修正 sing-box 用户权限并重启服务。"
+        echo ">>> 配置检查通过！已更新并重启 sing-box。"
     else
-        echo "错误：配置文件语法检查不通过！请修改后重新上传。"
+        echo "错误：新配置语法检查不通过！已保留旧配置，服务未受影响。"
+        rm -f "$TMP_FILE"
         return 1
     fi
 }
