@@ -222,7 +222,7 @@ while true; do
     echo ""
     case "$choice" in
         1) sb_install ;;
-        2) sb_apply_manual_config ;;
+        2) sb_update_config ;;
         3) sb_restart_menu ;;
         4) sb_view_logs ;;
         5) sb_install --beta ;;
