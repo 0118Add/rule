@@ -212,7 +212,7 @@ while true; do
     echo "  sing-box (reF1nd) 管理菜单"
     echo "=============================="
     echo "  1. 安装 / 升级 (reF1nd 正式版)"
-    echo "  2. 应用手动上传的配置 (/etc/sing-box/config.json)"
+    echo "  2. 从 GitHub 远程下载并更新配置"
     echo "  3. 重启服务"
     echo "  4. 查看实时日志"
     echo "  5. 安装 / 升级 (reF1nd 测试版)"
