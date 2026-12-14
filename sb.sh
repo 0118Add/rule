@@ -17,7 +17,7 @@ sb_do_restart() {
     systemctl restart sing-box
 }
 
-# 核心安装函数：支持最新正式版、最新测试版、指定版本号安装/降级
+# 核心安装函数：支持最新正式版、最新测试版、指定版本号安装/降级（兼容 sh 与 bash）
 sb_install() {
     echo ">>> [1/3] 正在检查环境与系统架构..."
     if ! command -v curl >/dev/null 2>&1; then
@@ -39,27 +39,30 @@ sb_install() {
         releases_html=$(curl -fsSL --connect-timeout 8 "${gh_web}/${repo}/releases" 2>/dev/null || \
                         curl -fsSL --connect-timeout 10 "${gh_proxy}/${gh_web}/${repo}/releases" 2>/dev/null)
 
-        local versions=()
+        local ver_list=""
         if [ -n "$releases_html" ]; then
-            mapfile -t versions < <(echo "$releases_html" | grep -oE 'tag/v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9\.]+)?' | sed 's|tag/v||' | awk '!seen[$0]++' | head -n 10)
+            ver_list=$(echo "$releases_html" | grep -oE 'tag/v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9\.]+)?' | sed 's|tag/v||' | awk '!seen[$0]++' | head -n 10)
         fi
 
-        if [ ${#versions[@]} -gt 0 ]; then
+        if [ -n "$ver_list" ]; then
             echo "------------------------------"
             echo " 最近可用版本列表："
-            for i in "${!versions[@]}"; do
-                printf "  %2d. v%s\n" $((i+1)) "${versions[$i]}"
-            done
+            echo "$ver_list" | awk '{printf "  %2d. v%s\n", NR, $0}'
             echo "------------------------------"
-            read -rp "请输入列表序号 [1-${#versions[@]}]，或直接输入目标版本号 (如 1.10.0): " ver_input
-            if [[ "$ver_input" =~ ^[0-9]+$ ]] && [ "$ver_input" -ge 1 ] && [ "$ver_input" -le "${#versions[@]}" ]; then
-                target_ver="${versions[$((ver_input-1))]}"
+            local max_count
+            max_count=$(echo "$ver_list" | wc -l | tr -d ' ')
+            printf "请输入列表序号 [1-%s]，或直接输入目标版本号 (如 1.10.0): " "$max_count"
+            read -r ver_input
+
+            if echo "$ver_input" | grep -qE '^[0-9]+$' && [ "$ver_input" -ge 1 ] && [ "$ver_input" -le "$max_count" ]; then
+                target_ver=$(echo "$ver_list" | sed -n "${ver_input}p")
             else
                 target_ver="${ver_input#v}"
             fi
         else
             echo ">>> 列表获取失败，请手动输入目标版本号。"
-            read -rp "请输入目标版本号 (例如 1.10.0 或 1.11.0-beta.1): " ver_input
+            printf "请输入目标版本号 (例如 1.10.0 或 1.11.0-beta.1): "
+            read -r ver_input
             target_ver="${ver_input#v}"
         fi
 
@@ -127,7 +130,8 @@ sb_update_config() {
     TMP_FILE="/tmp/sing-box-test.json"
 
     if [ ! -s "$URL_FILE" ]; then
-        read -rp "请输入你的 Sub-Store 订阅链接: " SUB_URL
+        printf "请输入你的 Sub-Store 订阅链接: "
+        read -r SUB_URL
         if [ -z "$SUB_URL" ]; then
             echo "错误：链接不能为空！"
             return 1
@@ -200,7 +204,8 @@ while true; do
     echo "  7. 指定版本安装 / 降级"
     echo "  0. 退出"
     echo "=============================="
-    read -rp "请输入数字 [0-7]: " choice
+    printf "请输入数字 [0-7]: "
+    read -r choice
     echo ""
     case "$choice" in
         1) sb_install ;;
