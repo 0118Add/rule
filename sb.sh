@@ -17,7 +17,7 @@ sb_do_restart() {
     systemctl restart sing-box
 }
 
-# 1 & 6. 安装 / 升级（直接下载 .deb 包安装，不再依赖外部 install.sh，彻底杜绝 404）
+# 核心安装函数：支持最新正式版、最新测试版、指定版本号安装/降级
 sb_install() {
     echo ">>> [1/3] 正在检查环境与系统架构..."
     if ! command -v curl >/dev/null 2>&1; then
@@ -27,29 +27,64 @@ sb_install() {
     local arch
     arch=$(dpkg --print-architecture 2>/dev/null || echo "amd64")
 
-    local is_beta="false"
-    [ "$1" = "--beta" ] && is_beta="true"
-
+    local mode="$1"
     local gh_web="https://github.com"
     local gh_proxy="https://gh-proxy.com"
     local repo="SagerNet/sing-box"
-
-    echo ">>> 正在获取最新版本号..."
-    local releases_html
-    releases_html=$(curl -fsSL --connect-timeout 8 "${gh_web}/${repo}/releases" 2>/dev/null || \
-                    curl -fsSL --connect-timeout 10 "${gh_proxy}/${gh_web}/${repo}/releases" 2>/dev/null)
-
     local target_ver=""
-    if [ "$is_beta" = "true" ]; then
-        target_ver=$(echo "$releases_html" | grep -oE 'tag/v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+' | head -n 1 | sed 's|tag/v||')
+
+    if [ "$mode" = "--custom" ]; then
+        echo ">>> 正在获取最近可用版本列表..."
+        local releases_html
+        releases_html=$(curl -fsSL --connect-timeout 8 "${gh_web}/${repo}/releases" 2>/dev/null || \
+                        curl -fsSL --connect-timeout 10 "${gh_proxy}/${gh_web}/${repo}/releases" 2>/dev/null)
+
+        local versions=()
+        if [ -n "$releases_html" ]; then
+            mapfile -t versions < <(echo "$releases_html" | grep -oE 'tag/v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9\.]+)?' | sed 's|tag/v||' | awk '!seen[$0]++' | head -n 10)
+        fi
+
+        if [ ${#versions[@]} -gt 0 ]; then
+            echo "------------------------------"
+            echo " 最近可用版本列表："
+            for i in "${!versions[@]}"; do
+                printf "  %2d. v%s\n" $((i+1)) "${versions[$i]}"
+            done
+            echo "------------------------------"
+            read -rp "请输入列表序号 [1-${#versions[@]}]，或直接输入目标版本号 (如 1.10.0): " ver_input
+            if [[ "$ver_input" =~ ^[0-9]+$ ]] && [ "$ver_input" -ge 1 ] && [ "$ver_input" -le "${#versions[@]}" ]; then
+                target_ver="${versions[$((ver_input-1))]}"
+            else
+                target_ver="${ver_input#v}"
+            fi
+        else
+            echo ">>> 列表获取失败，请手动输入目标版本号。"
+            read -rp "请输入目标版本号 (例如 1.10.0 或 1.11.0-beta.1): " ver_input
+            target_ver="${ver_input#v}"
+        fi
+
+        if [ -z "$target_ver" ]; then
+            echo ">>> 版本号不能为空，已取消操作。"
+            return 1
+        fi
     else
-        target_ver=$(echo "$releases_html" | grep -oE 'tag/v[0-9]+\.[0-9]+\.[0-9]+"' | head -n 1 | sed 's|tag/v||; s|"||')
+        echo ">>> 正在获取最新版本号..."
+        local releases_html
+        releases_html=$(curl -fsSL --connect-timeout 8 "${gh_web}/${repo}/releases" 2>/dev/null || \
+                        curl -fsSL --connect-timeout 10 "${gh_proxy}/${gh_web}/${repo}/releases" 2>/dev/null)
+
+        if [ "$mode" = "--beta" ]; then
+            target_ver=$(echo "$releases_html" | grep -oE 'tag/v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+' | head -n 1 | sed 's|tag/v||')
+        else
+            target_ver=$(echo "$releases_html" | grep -oE 'tag/v[0-9]+\.[0-9]+\.[0-9]+"' | head -n 1 | sed 's|tag/v||; s|"||')
+        fi
+
+        if [ -z "$target_ver" ]; then
+            echo ">>> 获取版本号失败，请检查网络连接！"
+            return 1
+        fi
     fi
 
-    if [ -z "$target_ver" ]; then
-        echo ">>> 获取版本号失败，请检查网络连接！"
-        return 1
-    fi
     echo ">>> 锁定目标版本: v${target_ver} (${arch})"
 
     local deb_name="sing-box_${target_ver}_linux_${arch}.deb"
@@ -58,15 +93,15 @@ sb_install() {
 
     echo ">>> [2/3] 正在下载安装包: ${deb_name}..."
     if ! curl -fSL --connect-timeout 10 "$raw_url" -o "$tmp_deb" 2>/dev/null; then
-        echo ">>> 直连超时，自动切换至加速通道下载..."
+        echo ">>> 直连超时或文件未找到，尝试切换至加速通道下载..."
         if ! curl -fSL --connect-timeout 15 "${gh_proxy}/${raw_url}" -o "$tmp_deb"; then
-            echo ">>> 安装包下载失败！请检查网络或代理状态。"
+            echo ">>> 安装包下载失败！请检查版本号是否正确或网络状态。"
             rm -f "$tmp_deb"
             return 1
         fi
     fi
 
-    echo ">>> 正在覆盖安装 sing-box..."
+    echo ">>> 正在安装 / 覆盖 sing-box v${target_ver}..."
     if ! dpkg -i "$tmp_deb"; then
         echo ">>> 安装过程出错！"
         rm -f "$tmp_deb"
@@ -80,7 +115,7 @@ sb_install() {
     sysctl -p /etc/sysctl.d/99-sing-box.conf >/dev/null 2>&1 || true
     sb_do_restart
 
-    echo ">>> 升级完成！当前运行版本："
+    echo ">>> 操作完成！当前运行版本："
     sing-box version
 }
 
@@ -162,9 +197,10 @@ while true; do
     echo "  4. 看日志"
     echo "  5. 开启每天 4 点自动更新配置"
     echo "  6. 安装 / 升级 (测试版 Beta)"
+    echo "  7. 指定版本安装 / 降级"
     echo "  0. 退出"
     echo "=============================="
-    read -rp "请输入数字 [0-6]: " choice
+    read -rp "请输入数字 [0-7]: " choice
     echo ""
     case "$choice" in
         1) sb_install ;;
@@ -173,7 +209,8 @@ while true; do
         4) sb_view_logs ;;
         5) sb_enable_cron ;;
         6) sb_install --beta ;;
+        7) sb_install --custom ;;
         0) exit 0 ;;
-        *) echo "输入无效，请输入 0 到 6 之间的数字。" ;;
+        *) echo "输入无效，请输入 0 到 7 之间的数字。" ;;
     esac
 done
