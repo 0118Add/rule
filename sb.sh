@@ -17,7 +17,6 @@ sb_do_restart() {
     systemctl restart sing-box
 }
 
-# 核心安装函数：支持最新正式版、最新测试版、指定版本号安装/降级（兼容 sh 与 bash）
 sb_install() {
     echo ">>> [1/3] 正在检查环境与系统架构..."
     if ! command -v curl >/dev/null 2>&1; then
@@ -122,7 +121,6 @@ sb_install() {
     sing-box version
 }
 
-# 2. 更新配置
 sb_update_config() {
     mkdir -p /etc/sing-box
     URL_FILE="/etc/sing-box/config.url"
@@ -159,20 +157,17 @@ sb_update_config() {
     fi
 }
 
-# 3. 重启
 sb_restart_menu() {
     echo ">>> 正在赋权并重启 sing-box..."
     sb_do_restart
     echo ">>> 重启完成！"
 }
 
-# 4. 看日志
 sb_view_logs() {
     echo ">>> 正在实时滚动输出 sing-box 运行日志 (按 Ctrl+C 退出)："
     journalctl -u sing-box -n 20 -f
 }
 
-# 5. 开启每天 4 点自动更新配置
 sb_enable_cron() {
     echo ">>> 正在配置每天 4 点自动更新..."
     if ! command -v crontab >/dev/null 2>&1; then
