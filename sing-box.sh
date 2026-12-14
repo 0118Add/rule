@@ -45,28 +45,40 @@ sb_install() {
         if [ "$mode" = "beta" ]; then
             target_tag=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+-reF1nd$' | sort -V | tail -n 1)
         elif [ "$mode" = "select" ]; then
-            # 提取所有正式版与测试版标签，按版本号倒序排列（最新在最前），取最近 15 个供选择
-            local all_tags
-            mapfile -t all_tags < <(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+.*-reF1nd$' | sort -Vr | head -n 15)
+            local top_tags
+            top_tags=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+.*-reF1nd$' | sort -Vr | head -n 15)
 
-            if [ ${#all_tags[@]} -gt 0 ]; then
+            if [ -n "$top_tags" ]; then
                 echo ""
                 echo "=== 可选版本列表 (最近 15 个版本，按新到旧排列) ==="
-                for i in "${!all_tags[@]}"; do
-                    printf "  %2d. %s\n" $((i+1)) "${all_tags[$i]}"
+                local idx=1
+                for t in $top_tags; do
+                    printf "  %2d. %s\n" "$idx" "$t"
+                    idx=$((idx + 1))
                 done
+                local max_idx=$((idx - 1))
                 echo "   0. 手动输入其他历史版本号"
                 echo "==================================================="
 
-                local ver_choice
-                read -rp "请选择序号 [0-${#all_tags[@]}]: " ver_choice
+                printf "请选择序号 [0-%d]: " "$max_idx"
+                read -r ver_choice
 
-                if [[ "$ver_choice" =~ ^[0-9]+$ ]] && [ "$ver_choice" -ge 1 ] && [ "$ver_choice" -le "${#all_tags[@]}" ]; then
-                    target_tag="${all_tags[$((ver_choice-1))]}"
-                elif [ "$ver_choice" != "0" ]; then
-                    echo ">>> 输入无效，已取消操作。"
-                    return 1
-                fi
+                case "$ver_choice" in
+                    ""|*[!0-9]*)
+                        echo ">>> 输入无效，已取消操作。"
+                        return 1
+                        ;;
+                    0)
+                        ;;
+                    *)
+                        if [ "$ver_choice" -ge 1 ] && [ "$ver_choice" -le "$max_idx" ]; then
+                            target_tag=$(echo "$top_tags" | sed -n "${ver_choice}p")
+                        else
+                            echo ">>> 序号超出范围，已取消操作。"
+                            return 1
+                        fi
+                        ;;
+                esac
             fi
         else
             target_tag=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-reF1nd$' | sort -V | tail -n 1)
@@ -76,7 +88,8 @@ sb_install() {
     # 手动输入模式或自动检索未命中时的兜底
     if [ -z "$target_tag" ]; then
         echo ">>> 请输入目标版本号（例如 1.14.6 或 v1.14.6-reF1nd 或 v1.14.6-beta.1-reF1nd）："
-        read -rp "版本号: " input_ver
+        printf "版本号: "
+        read -r input_ver
         [ -z "$input_ver" ] && return 1
         case "$input_ver" in
             v*) target_tag="$input_ver" ;;
@@ -130,7 +143,7 @@ sb_install() {
         cat > /etc/systemd/system/sing-box.service <<'UNIT'
 [Unit]
 Description=sing-box service (reF1nd)
-Documentation=https://sing-box.sagernet.org
+Documentation=https://sagernet.org
 After=network.target nss-lookup.target network-online.target
 
 [Service]
@@ -172,12 +185,14 @@ sb_update_config() {
     if [ -s "$URL_FILE" ]; then
         SAVED_URL=$(cat "$URL_FILE")
         echo "当前已保存的配置链接: $SAVED_URL"
-        read -rp "直接按回车使用此链接，或粘贴新的 GitHub Raw 链接替换: " NEW_URL
+        printf "直接按回车使用此链接，或粘贴新的 GitHub Raw 链接替换: "
+        read -r NEW_URL
         if [ -n "$NEW_URL" ]; then
             echo "$NEW_URL" > "$URL_FILE"
         fi
     else
-        read -rp "请输入你的 GitHub 配置文件 Raw 链接: " SUB_URL
+        printf "请输入你的 GitHub 配置文件 Raw 链接: "
+        read -r SUB_URL
         if [ -z "$SUB_URL" ]; then
             echo "错误：链接不能为空！"
             return 1
@@ -188,7 +203,6 @@ sb_update_config() {
     TARGET_URL=$(cat "$URL_FILE")
     echo ">>> 正在从 GitHub 下载配置文件..."
 
-    # 优先直连下载；若超时且为 GitHub 链接，自动切换加速通道兜底
     if ! curl -fsSL --connect-timeout 10 "$TARGET_URL" -o "$TMP_FILE" 2>/dev/null; then
         if echo "$TARGET_URL" | grep -qE '^https://(raw\.githubusercontent\.com|github\.com)/'; then
             echo ">>> 直连超时，自动切换至加速通道下载..."
@@ -242,7 +256,8 @@ while true; do
     echo "  6. 指定版本安装 / 降级"
     echo "  0. 退出"
     echo "=============================="
-    read -rp "请输入数字 [0-6]: " choice
+    printf "请输入数字 [0-6]: "
+    read -r choice
     echo ""
     case "$choice" in
         1) sb_install release ;;
