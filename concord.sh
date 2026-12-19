@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "错误：请先切换到 root 用户再运行（Ubuntu 请先输入 sudo -i）"
@@ -21,16 +21,15 @@ concord_do_restart() {
 
 # 核心安装函数：支持指定模式 (release | beta | select)
 concord_install() {
-    local mode="${1:-release}"
+    mode="${1:-release}"
 
     echo ">>> [1/3] 正在检查环境与系统架构..."
     if ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
         apt-get update && apt-get install -y curl git tar
     fi
 
-    local raw_arch
     raw_arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
-    local target_triple=""
+    target_triple=""
     case "$raw_arch" in
         amd64|x86_64)  target_triple="x86_64-unknown-linux-gnu" ;;
         arm64|aarch64) target_triple="aarch64-unknown-linux-gnu" ;;
@@ -40,33 +39,31 @@ concord_install() {
             ;;
     esac
 
-    local gh_web="https://github.com"
-    local gh_proxy="https://gh-proxy.com"
-    local repo="concord-net/concord"
-    local git_url="${gh_web}/${repo}.git"
+    gh_web="https://github.com"
+    gh_proxy="https://gh-proxy.com"
+    repo="concord-net/concord"
+    git_url="${gh_web}/${repo}.git"
 
     echo ">>> 正在从仓库检索可用版本列表..."
-    local tags_list
     tags_list=$(git ls-remote --tags --refs "$git_url" 2>/dev/null || \
                 git ls-remote --tags --refs "${gh_proxy}/${git_url}" 2>/dev/null)
 
-    local target_tag=""
+    target_tag=""
     if [ -n "$tags_list" ]; then
         if [ "$mode" = "beta" ]; then
             target_tag=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)' | sort -V | tail -n 1)
         elif [ "$mode" = "select" ]; then
-            local top_tags
             top_tags=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | sort -Vr | head -n 15)
 
             if [ -n "$top_tags" ]; then
                 echo ""
                 echo "=== 可选版本列表 (最近 15 个版本，按新到旧排列) ==="
-                local idx=1
+                idx=1
                 for t in $top_tags; do
                     printf "  %2d. %s\n" "$idx" "$t"
                     idx=$((idx + 1))
                 done
-                local max_idx=$((idx - 1))
+                max_idx=$((idx - 1))
                 echo "   0. 手动输入其他历史版本号"
                 echo "==================================================="
 
@@ -107,20 +104,20 @@ concord_install() {
         esac
     fi
 
-    # 处理重建号格式转换（tag 中的 '+' 在文件名中替换为 '.'）
-    local file_ver="${target_tag//+/.}"
-    local bin_name="concord-${file_ver}-${target_triple}"
-    local pkg_name="${bin_name}.tar.gz"
-    local raw_bin_url="${gh_web}/${repo}/releases/download/${target_tag}/${bin_name}"
-    local raw_pkg_url="${gh_web}/${repo}/releases/download/${target_tag}/${pkg_name}"
+    # 使用 POSIX 兼容的 tr 替换 '+' 为 '.'
+    file_ver=$(printf "%s" "$target_tag" | tr '+' '.')
+    bin_name="concord-${file_ver}-${target_triple}"
+    pkg_name="${bin_name}.tar.gz"
+    raw_bin_url="${gh_web}/${repo}/releases/download/${target_tag}/${bin_name}"
+    raw_pkg_url="${gh_web}/${repo}/releases/download/${target_tag}/${pkg_name}"
 
-    local tmp_bin="/tmp/${bin_name}"
-    local tmp_pkg="/tmp/${pkg_name}"
+    tmp_bin="/tmp/${bin_name}"
+    tmp_pkg="/tmp/${pkg_name}"
 
     echo ">>> 锁定 Concord 目标版本: ${target_tag} (${target_triple})"
     echo ">>> [2/3] 正在下载内核文件..."
 
-    local dl_mode="bin"
+    dl_mode="bin"
     if ! curl -fSL --connect-timeout 10 "$raw_bin_url" -o "$tmp_bin" 2>/dev/null; then
         if ! curl -fSL --connect-timeout 15 "${gh_proxy}/${raw_bin_url}" -o "$tmp_bin" 2>/dev/null; then
             echo ">>> 单文件下载未命中，尝试下载完整归档包 (.tar.gz)..."
@@ -147,7 +144,6 @@ concord_install() {
             return 1
         fi
 
-        local bin_file
         bin_file=$(find /tmp/concord_extract -type f -name "concord*" ! -name "*.so*" | head -n 1)
         if [ -z "$bin_file" ]; then
             echo ">>> 压缩包内未找到 concord 主程序！"
@@ -157,7 +153,6 @@ concord_install() {
 
         mv -f "$bin_file" /usr/bin/concord
         chmod +x /usr/bin/concord
-        # 若压缩包内附带 Tailscale 共享库，一并放到同级目录以通过哈希校验
         find /tmp/concord_extract -type f -name "*.so*" -exec mv -f {} /usr/bin/ \; 2>/dev/null || true
         rm -rf "$tmp_pkg" /tmp/concord_extract
     fi
