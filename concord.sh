@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "错误：请先切换到 root 用户再运行（Ubuntu 请先输入 sudo -i）"
@@ -19,7 +19,6 @@ concord_do_restart() {
     systemctl restart concord
 }
 
-# 核心安装函数：支持指定模式 (release | beta | select)
 concord_install() {
     mode="${1:-release}"
 
@@ -92,7 +91,6 @@ concord_install() {
         fi
     fi
 
-    # 手动输入模式或自动检索未命中时的兜底
     if [ -z "$target_tag" ]; then
         echo ">>> 请输入目标版本号（例如 0.1.0 或 v0.1.0 或 v0.1.0+1）："
         printf "版本号: "
@@ -104,7 +102,6 @@ concord_install() {
         esac
     fi
 
-    # 使用 POSIX 兼容的 tr 替换 '+' 为 '.'
     file_ver=$(printf "%s" "$target_tag" | tr '+' '.')
     bin_name="concord-${file_ver}-${target_triple}"
     pkg_name="${bin_name}.tar.gz"
@@ -192,7 +189,6 @@ UNIT
     concord --version 2>/dev/null || concord -h | head -n 2
 }
 
-# 2. 从 GitHub 远程下载并更新配置
 concord_update_config() {
     mkdir -p /etc/concord
     URL_FILE="/etc/concord/config.url"
@@ -248,14 +244,12 @@ concord_update_config() {
     fi
 }
 
-# 3. 重启
 concord_restart_menu() {
     echo ">>> 正在赋权并重启 Concord..."
     concord_do_restart
     echo ">>> 重启完成！"
 }
 
-# 4. 看日志
 concord_view_logs() {
     echo ">>> 正在实时滚动输出 Concord 运行日志 (按 Ctrl+C 退出)："
     journalctl -u concord -n 20 -f
