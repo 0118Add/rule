@@ -13,7 +13,7 @@ on:
           - 'immortalwrt-25.12'
           - 'openwrt-main'
           - 'openwrt-25.12'
-          - 'lienol'       
+          - 'openwrt-kernel-7.3'       
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -74,13 +74,13 @@ jobs:
           echo "TARGET_PATTERN=*squashfs-combined-*.img.gz" >> $GITHUB_ENV
           echo "DIY_P2_SH=scripts/openwrt_25.12.sh" >> $GITHUB_ENV
         
-        elif [[ "$ID" == "lienol" ]]; then
-          echo "REPO_URL=https://github.com/Lienol/openwrt" >> $GITHUB_ENV
-          echo "REPO_BRANCH=25.12" >> $GITHUB_ENV
-          echo "CONFIG_FILE=configs/lienol.config" >> $GITHUB_ENV
+        elif [[ "$ID" == "openwrt-kernel-7.3" ]]; then
+          echo "REPO_URL=https://github.com/graysky2/openwrt" >> $GITHUB_ENV
+          echo "REPO_BRANCH=kernel-7.3" >> $GITHUB_ENV
+          echo "CONFIG_FILE=configs/7.3.config" >> $GITHUB_ENV
           echo "TARGET_PATTERN=*generic-rootfs.tar.gz" >> $GITHUB_ENV
           echo "TARGET_PATTERN=*squashfs-combined-*.img.gz" >> $GITHUB_ENV
-          echo "DIY_P2_SH=scripts/lienol.sh" >> $GITHUB_ENV
+          echo "DIY_P2_SH=scripts/7.3.sh" >> $GITHUB_ENV
         fi
 
     - name: 3. 空间清理与 I/O 优化
