@@ -17,6 +17,7 @@ rm -rf feeds/luci/applications/luci-app-zerotier
 rm -rf feeds/packages/utils/coremark
 rm -rf feeds/packages/lang/golang
 rm -rf feeds/packages/lang/node
+rm -rf feeds/packages/lang/rust
 rm -rf feeds/packages/net/{xray-core,v2ray-geodata,sing-box,chinadns-ng,dns2socks,hysteria,ipt2socks,microsocks,naiveproxy,shadowsocks-libev,shadowsocks-rust,shadowsocksr-libev,simple-obfs,tcping,trojan-plus,tuic-client,v2ray-plugin,xray-plugin,geoview,shadow-tls}
 #rm -rf feeds/luci/applications/luci-app-netdata
 
@@ -189,6 +190,8 @@ ln -sf ../../../feeds/packages/net/msd_lite ./package/feeds/packages/msd_lite
 #cp -rf immortalwrt-packages/net/sing-box feeds/packages/net/sing-box
 #ln -sf ../../../feeds/packages/net/sing-box ./package/feeds/packages/sing-box
 git clone --depth=1 -b master https://github.com/coolsnowwolf/packages.git lean-packages
+cp -rf lean-packages/lang/rust feeds/packages/lang/rust
+ln -sf ../../../feeds/packages/lang/rust ./package/feeds/packages/rust
 cp -rf lean-packages/net/3proxy feeds/packages/net/3proxy
 ln -sf ../../../feeds/packages/net/3proxy ./package/feeds/packages/3proxy
 cp -rf lean-packages/net/kcptun feeds/packages/net/kcptun
