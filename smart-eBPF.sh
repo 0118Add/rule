@@ -28,42 +28,33 @@ mh_get_arch_pattern() {
     esac
 }
 
-# 辅助函数：请求 GitHub API（带加速代理兜底）
-mh_fetch_api() {
-    url="$1"
-    gh_proxy="https://gh-proxy.com"
-    res=$(curl -fsSL -H "Accept: application/vnd.github+json" --connect-timeout 10 "$url" 2>/dev/null)
-    if [ -z "$res" ]; then
-        res=$(curl -fsSL -H "Accept: application/vnd.github+json" --connect-timeout 15 "${gh_proxy}/${url}" 2>/dev/null)
-    fi
-    echo "$res"
-}
-
 mh_install() {
     mode="${1:-latest}"
 
     echo ">>> [1/3] 正在检查环境与系统架构..."
-    for cmd in curl tar gzip unzip; do
+    for cmd in curl git tar gzip unzip; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
-            apt-get update && apt-get install -y curl tar gzip unzip
+            apt-get update && apt-get install -y curl git tar gzip unzip
             break
         fi
     done
 
     arch_pat=$(mh_get_arch_pattern)
     repo="liuran001/mihomo"
-    gh_web="https://github.com"
+    gh_host="github.com"
+    gh_web="https://${gh_host}"
     gh_proxy="https://gh-proxy.com"
-    api_url="https://github.com{repo}/releases?per_page=20"
+    git_url="${gh_web}/${repo}.git"
 
     echo ">>> 正在从 ${repo} 检索可用版本列表..."
-    releases_json=$(mh_fetch_api "$api_url")
+    tags_raw=$(git ls-remote --tags --refs "$git_url" 2>/dev/null || \
+               git ls-remote --tags --refs "${gh_proxy}/${git_url}" 2>/dev/null)
 
     target_tag=""
     download_url=""
 
-    if [ -n "$releases_json" ]; then
-        all_tags_raw=$(echo "$releases_json" | grep -oE '"tag_name":[[:space:]]*"[^"]+"' | cut -d'"' -f4)
+    if [ -n "$tags_raw" ]; then
+        all_tags_raw=$(echo "$tags_raw" | awk -F'refs/tags/' '{print $2}' | sort -Vr)
 
         if [ "$mode" = "select" ] && [ -n "$all_tags_raw" ]; then
             tags_filtered=$(echo "$all_tags_raw" | head -n 15)
@@ -107,13 +98,16 @@ EOF
 
     echo ">>> 锁定目标版本: ${target_tag} (匹配架构: ${arch_pat})"
 
-    tag_api="https://github.com{repo}/releases/tags/${target_tag}"
-    tag_json=$(mh_fetch_api "$tag_api")
+    # 通过 GitHub expanded_assets 页面解析精准下载路径（支持直连与 gh-proxy 加速）
+    assets_page="${gh_web}/${repo}/releases/expanded_assets/${target_tag}"
+    assets_html=$(curl -fsSL --connect-timeout 10 "$assets_page" 2>/dev/null || \
+                  curl -fsSL --connect-timeout 15 "${gh_proxy}/${assets_page}" 2>/dev/null)
 
-    if [ -n "$tag_json" ]; then
-        candidate_urls=$(echo "$tag_json" | grep -oE '"browser_download_url":[[:space:]]*"[^"]+"' | cut -d'"' -f4 | grep -i "${arch_pat}" | grep -vE '\.(deb|rpm|sha256|txt)$')
-        download_url=$(echo "$candidate_urls" | grep -E "${arch_pat}(-v1|-compatible)?(-[a-zA-Z0-9._-]+)?\.(gz|tar\.gz|zip)$" | head -n 1)
-        [ -z "$download_url" ] && download_url=$(echo "$candidate_urls" | head -n 1)
+    if [ -n "$assets_html" ]; then
+        rel_paths=$(echo "$assets_html" | grep -oE "/${repo}/releases/download/[^\"]+" | grep -i "${arch_pat}" | grep -vE '\.(deb|rpm|sha256|txt)$')
+        matched_path=$(echo "$rel_paths" | grep -E "${arch_pat}(-v1|-compatible)?(-[a-zA-Z0-9._-]+)?\.(gz|tar\.gz|zip)$" | head -n 1)
+        [ -z "$matched_path" ] && matched_path=$(echo "$rel_paths" | head -n 1)
+        [ -n "$matched_path" ] && download_url="${gh_web}${matched_path}"
     fi
 
     if [ -z "$download_url" ]; then
@@ -182,17 +176,17 @@ EOF
     rm -rf "$tmp_pkg" /tmp/mh_extract
 
     if [ ! -f "/etc/systemd/system/mihomo.service" ]; then
-        cat > /etc/systemd/system/mihomo.service <<'UNIT'
+        cat > /etc/systemd/system/mihomo.service <<UNIT
 [Unit]
 Description=mihomo Daemon (smart + eBPF + Tailscale)
-Documentation=https://github.com
+Documentation=https://${gh_host}/${repo}
 After=network.target nss-lookup.target network-online.target
 
 [Service]
 Type=simple
 User=root
 ExecStart=/usr/local/bin/mihomo -d /etc/mihomo
-ExecReload=/bin/kill -HUP $MAINPID
+ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=10s
 LimitNOFILE=infinity
