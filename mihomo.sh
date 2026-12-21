@@ -16,7 +16,6 @@ mh_do_restart() {
     systemctl restart mihomo
 }
 
-# 核心安装函数：支持指定模式 (release | beta | select)
 mh_install() {
     mode="${1:-release}"
 
@@ -185,7 +184,6 @@ SYSCTL
     /usr/local/bin/mihomo -v
 }
 
-# 2. 从远程下载并更新配置
 mh_update_config() {
     mkdir -p /etc/mihomo
     URL_FILE="/etc/mihomo/config.url"
@@ -241,14 +239,12 @@ mh_update_config() {
     fi
 }
 
-# 3. 重启
 mh_restart_menu() {
     echo ">>> 正在重启 mihomo..."
     mh_do_restart
     echo ">>> 重启完成！"
 }
 
-# 4. 看日志
 mh_view_logs() {
     echo ">>> 正在实时滚动输出 mihomo 运行日志 (按 Ctrl+C 退出)："
     journalctl -u mihomo -n 20 -f
