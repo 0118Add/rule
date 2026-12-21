@@ -28,6 +28,17 @@ mh_get_arch_pattern() {
     esac
 }
 
+# 辅助函数：请求 GitHub API（带加速代理兜底）
+mh_fetch_api() {
+    url="$1"
+    gh_proxy="https://gh-proxy.com"
+    res=$(curl -fsSL -H "Accept: application/vnd.github+json" --connect-timeout 10 "$url" 2>/dev/null)
+    if [ -z "$res" ]; then
+        res=$(curl -fsSL -H "Accept: application/vnd.github+json" --connect-timeout 15 "${gh_proxy}/${url}" 2>/dev/null)
+    fi
+    echo "$res"
+}
+
 mh_install() {
     mode="${1:-latest}"
 
@@ -46,7 +57,7 @@ mh_install() {
     api_url="https://github.com{repo}/releases?per_page=20"
 
     echo ">>> 正在从 ${repo} 检索可用版本列表..."
-    releases_json=$(curl -fsSL --connect-timeout 10 "$api_url" 2>/dev/null)
+    releases_json=$(mh_fetch_api "$api_url")
 
     target_tag=""
     download_url=""
@@ -97,7 +108,7 @@ EOF
     echo ">>> 锁定目标版本: ${target_tag} (匹配架构: ${arch_pat})"
 
     tag_api="https://github.com{repo}/releases/tags/${target_tag}"
-    tag_json=$(curl -fsSL --connect-timeout 10 "$tag_api" 2>/dev/null)
+    tag_json=$(mh_fetch_api "$tag_api")
 
     if [ -n "$tag_json" ]; then
         candidate_urls=$(echo "$tag_json" | grep -oE '"browser_download_url":[[:space:]]*"[^"]+"' | cut -d'"' -f4 | grep -i "${arch_pat}" | grep -vE '\.(deb|rpm|sha256|txt)$')
