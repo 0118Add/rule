@@ -6,33 +6,36 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 SELF_PATH=$(readlink -f "$0")
-if [ "$SELF_PATH" != "/usr/local/bin/sb" ]; then
-    cp -f "$SELF_PATH" /usr/local/bin/sb
-    chmod +x /usr/local/bin/sb
+if [ "$SELF_PATH" != "/usr/local/bin/mh" ]; then
+    cp -f "$SELF_PATH" /usr/local/bin/mh
+    chmod +x /usr/local/bin/mh
 fi
 
-sb_do_restart() {
-    mkdir -p /etc/sing-box /var/lib/sing-box
-    id -u sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box
-    chown -R sing-box:sing-box /etc/sing-box /var/lib/sing-box 2>/dev/null || true
-    systemctl restart sing-box
+mh_do_restart() {
+    mkdir -p /etc/mihomo
+    systemctl restart mihomo
 }
 
 # 核心安装函数：支持指定模式 (release | beta | select)
-sb_install() {
+mh_install() {
     local mode="${1:-release}"
 
     echo ">>> [1/3] 正在检查环境与系统架构..."
-    if ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
-        apt-get update && apt-get install -y curl git
+    if ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v gunzip >/dev/null 2>&1; then
+        apt-get update && apt-get install -y curl git gzip
     fi
 
     local arch
-    arch=$(dpkg --print-architecture 2>/dev/null || echo "amd64")
+    arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
+    case "$arch" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        armv7l|armv7) arch="armv7" ;;
+    esac
 
     local gh_web="https://github.com"
     local gh_proxy="https://gh-proxy.com"
-    local repo="reF1nd/sing-box-releases"
+    local repo="MetaCubeX/mihomo"
     local git_url="${gh_web}/${repo}.git"
 
     echo ">>> 正在从仓库检索可用版本列表..."
@@ -43,11 +46,12 @@ sb_install() {
     local target_tag=""
     if [ -n "$tags_list" ]; then
         if [ "$mode" = "beta" ]; then
-            target_tag=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+-reF1nd$' | sort -V | tail -n 1)
+            # 优先查找预发布 Tag，若仓库仅维护 Prerelease-Alpha 滚动标签则自动回退
+            target_tag=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)' | sort -V | tail -n 1)
+            [ -z "$target_tag" ] && target_tag="Prerelease-Alpha"
         elif [ "$mode" = "select" ]; then
-            # 提取所有正式版与测试版标签，按版本号倒序排列（最新在最前），取最近 15 个供选择
             local all_tags
-            mapfile -t all_tags < <(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+.*-reF1nd$' | sort -Vr | head -n 15)
+            mapfile -t all_tags < <(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | sort -Vr | head -n 15)
 
             if [ ${#all_tags[@]} -gt 0 ]; then
                 echo ""
@@ -55,7 +59,7 @@ sb_install() {
                 for i in "${!all_tags[@]}"; do
                     printf "  %2d. %s\n" $((i+1)) "${all_tags[$i]}"
                 done
-                echo "   0. 手动输入其他历史版本号"
+                echo "   0. 手动输入其他历史版本号 (或输入 Prerelease-Alpha)"
                 echo "==================================================="
 
                 local ver_choice
@@ -69,31 +73,47 @@ sb_install() {
                 fi
             fi
         else
-            target_tag=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-reF1nd$' | sort -V | tail -n 1)
+            target_tag=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
         fi
     fi
 
     # 手动输入模式或自动检索未命中时的兜底
     if [ -z "$target_tag" ]; then
-        echo ">>> 请输入目标版本号（例如 1.14.6 或 v1.14.6-reF1nd 或 v1.14.6-beta.1-reF1nd）："
+        echo ">>> 请输入目标版本号（例如 1.19.12 或 v1.19.12 或 Prerelease-Alpha）："
         read -rp "版本号: " input_ver
         [ -z "$input_ver" ] && return 1
         case "$input_ver" in
-            v*) target_tag="$input_ver" ;;
-            *)  target_tag="v${input_ver}" ;;
-        esac
-        case "$target_tag" in
-            *-reF1nd) ;;
-            *) target_tag="${target_tag}-reF1nd" ;;
+            v*|Prerelease*) target_tag="$input_ver" ;;
+            *) target_tag="v${input_ver}" ;;
         esac
     fi
 
-    local ver=${target_tag#v}
-    local pkg_name="sing-box-${ver}-linux-${arch}-glibc.tar.gz"
-    local raw_url="${gh_web}/${repo}/releases/download/${target_tag}/${pkg_name}"
+    # 构造官方 Release 资产包名称（amd64 默认使用 compatible 版本保证全平台兼容）
+    local arch_suffix="$arch"
+    [ "$arch" = "amd64" ] && arch_suffix="amd64-compatible"
+
+    local pkg_ver="$target_tag"
+    local release_tag="$target_tag"
+
+    # 若选择 Alpha 测试通道，通过 API 解析实际文件名
+    if [ "$target_tag" = "Prerelease-Alpha" ]; then
+        local alpha_name
+        alpha_name=$(curl -fsSL --connect-timeout 10 "https://github.com{repo}/releases/tags/Prerelease-Alpha" 2>/dev/null | \
+                     grep -oE "\"name\":[[:space:]]*\"mihomo-linux-${arch_suffix}-alpha-[^\"]+\.gz\"" | head -n 1 | cut -d'"' -f4)
+        if [ -n "$alpha_name" ]; then
+            pkg_name="$alpha_name"
+        else
+            echo ">>> 无法自动获取 Alpha 文件名，请手动指定正式版本号。"
+            return 1
+        fi
+    else
+        pkg_name="mihomo-linux-${arch_suffix}-${pkg_ver}.gz"
+    fi
+
+    local raw_url="${gh_web}/${repo}/releases/download/${release_tag}/${pkg_name}"
     local tmp_pkg="/tmp/${pkg_name}"
 
-    echo ">>> 锁定 reF1nd 目标版本: ${target_tag} (${arch}-glibc)"
+    echo ">>> 锁定 Mihomo 目标版本: ${target_tag} (${arch_suffix})"
     echo ">>> [2/3] 正在下载内核包: ${pkg_name}..."
 
     if ! curl -fSL --connect-timeout 10 "$raw_url" -o "$tmp_pkg" 2>/dev/null; then
@@ -105,39 +125,28 @@ sb_install() {
         fi
     fi
 
-    echo ">>> 正在解压并安装 reF1nd 内核..."
-    rm -rf /tmp/sb_ref1nd_extract && mkdir -p /tmp/sb_ref1nd_extract
-    if ! tar -xzf "$tmp_pkg" -C /tmp/sb_ref1nd_extract; then
+    echo ">>> 正在解压并安装 Mihomo 内核..."
+    if ! gunzip -c "$tmp_pkg" > /tmp/mihomo.bin; then
         echo ">>> 解压失败，安装包可能已损坏！"
-        rm -rf "$tmp_pkg" /tmp/sb_ref1nd_extract
+        rm -f "$tmp_pkg" /tmp/mihomo.bin
         return 1
     fi
 
-    local bin_file
-    bin_file=$(find /tmp/sb_ref1nd_extract -type f -name "sing-box" | head -n 1)
-    if [ -z "$bin_file" ]; then
-        echo ">>> 压缩包内未找到 sing-box 主程序！"
-        rm -rf "$tmp_pkg" /tmp/sb_ref1nd_extract
-        return 1
-    fi
+    mv -f /tmp/mihomo.bin /usr/local/bin/mihomo
+    chmod +x /usr/local/bin/mihomo
+    rm -f "$tmp_pkg"
 
-    mv -f "$bin_file" /usr/bin/sing-box
-    chmod +x /usr/bin/sing-box
-    rm -rf "$tmp_pkg" /tmp/sb_ref1nd_extract
-
-    id -u sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box
-    if [ ! -f "/etc/systemd/system/sing-box.service" ] && [ ! -f "/lib/systemd/system/sing-box.service" ]; then
-        cat > /etc/systemd/system/sing-box.service <<'UNIT'
+    if [ ! -f "/etc/systemd/system/mihomo.service" ]; then
+        cat > /etc/systemd/system/mihomo.service <<'UNIT'
 [Unit]
-Description=sing-box service (reF1nd)
-Documentation=https://sing-box.sagernet.org
+Description=mihomo Daemon, Another Clash Kernel.
+Documentation=https://metacubex.one
 After=network.target nss-lookup.target network-online.target
 
 [Service]
-User=sing-box
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
-ExecStart=/usr/bin/sing-box -D /var/lib/sing-box -C /etc/sing-box run
+Type=simple
+User=root
+ExecStart=/usr/local/bin/mihomo -d /etc/mihomo
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=10s
@@ -146,38 +155,45 @@ LimitNOFILE=infinity
 [Install]
 WantedBy=multi-user.target
 UNIT
-        mkdir -p /var/lib/sing-box
-        chown -R sing-box:sing-box /var/lib/sing-box
+        mkdir -p /etc/mihomo
         systemctl daemon-reload
     fi
 
-    echo ">>> [3/3] 正在应用配置并重启 sing-box 服务..."
-    systemctl enable sing-box >/dev/null 2>&1
-    echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-sing-box.conf
-    sysctl -p /etc/sysctl.d/99-sing-box.conf >/dev/null 2>&1 || true
-    sb_do_restart
+    echo ">>> [3/3] 正在应用系统转发并重启 mihomo 服务..."
+    systemctl enable mihomo >/dev/null 2>&1
+    cat > /etc/sysctl.d/99-mihomo.conf <<'SYSCTL'
+net.ipv4.ip_forward=1
+net.ipv6.conf.all.forwarding=1
+SYSCTL
+    sysctl -p /etc/sysctl.d/99-mihomo.conf >/dev/null 2>&1 || true
 
-    echo ">>> reF1nd 内核安装/切换完成！当前运行版本："
-    sing-box version
+    if [ -f "/etc/mihomo/config.yaml" ]; then
+        mh_do_restart
+    else
+        echo ">>> 提示：当前 /etc/mihomo/config.yaml 不存在，请先通过菜单 [2] 导入配置后再启动服务。"
+    fi
+
+    echo ">>> Mihomo 内核安装/切换完成！当前运行版本："
+    /usr/local/bin/mihomo -v
 }
 
 # 2. 从 GitHub 远程下载并更新配置
-sb_update_config() {
-    mkdir -p /etc/sing-box
-    URL_FILE="/etc/sing-box/config.url"
-    CONF_FILE="/etc/sing-box/config.json"
-    TMP_FILE="/tmp/sing-box-test.json"
+mh_update_config() {
+    mkdir -p /etc/mihomo
+    URL_FILE="/etc/mihomo/config.url"
+    CONF_FILE="/etc/mihomo/config.yaml"
+    TMP_FILE="/tmp/mihomo-test.yaml"
     GH_PROXY="https://gh-proxy.com"
 
     if [ -s "$URL_FILE" ]; then
         SAVED_URL=$(cat "$URL_FILE")
         echo "当前已保存的配置链接: $SAVED_URL"
-        read -rp "直接按回车使用此链接，或粘贴新的 GitHub Raw 链接替换: " NEW_URL
+        read -rp "直接按回车使用此链接，或粘贴新的配置文件链接替换: " NEW_URL
         if [ -n "$NEW_URL" ]; then
             echo "$NEW_URL" > "$URL_FILE"
         fi
     else
-        read -rp "请输入你的 GitHub 配置文件 Raw 链接: " SUB_URL
+        read -rp "请输入你的配置文件（YAML）下载链接: " SUB_URL
         if [ -z "$SUB_URL" ]; then
             echo "错误：链接不能为空！"
             return 1
@@ -186,11 +202,10 @@ sb_update_config() {
     fi
 
     TARGET_URL=$(cat "$URL_FILE")
-    echo ">>> 正在从 GitHub 下载配置文件..."
+    echo ">>> 正在下载配置文件..."
 
-    # 优先直连下载；若超时且为 GitHub 链接，自动切换加速通道兜底
     if ! curl -fsSL --connect-timeout 10 "$TARGET_URL" -o "$TMP_FILE" 2>/dev/null; then
-        if echo "$TARGET_URL" | grep -qE '^https://(raw\.githubusercontent\.com|github\.com)/'; then
+        if echo "$TARGET_URL" | grep -qE '^https://(raw\.githubusercontent\.com|github\.com|gist\.githubusercontent\.com)/'; then
             echo ">>> 直连超时，自动切换至加速通道下载..."
             if ! curl -fsSL --connect-timeout 15 "${GH_PROXY}/${TARGET_URL}" -o "$TMP_FILE"; then
                 echo "错误：配置下载失败（直连与加速均未成功），已保留旧配置。"
@@ -205,10 +220,10 @@ sb_update_config() {
     fi
 
     echo ">>> 正在检查配置语法..."
-    if sing-box check -c "$TMP_FILE"; then
+    if /usr/local/bin/mihomo -t -d /etc/mihomo -f "$TMP_FILE"; then
         mv -f "$TMP_FILE" "$CONF_FILE"
-        sb_do_restart
-        echo ">>> 配置检查通过！已更新并重启 sing-box。"
+        mh_do_restart
+        echo ">>> 配置检查通过！已更新并重启 mihomo。"
     else
         echo "错误：新配置语法检查不通过！已保留旧配置，服务未受影响。"
         rm -f "$TMP_FILE"
@@ -217,40 +232,40 @@ sb_update_config() {
 }
 
 # 3. 重启
-sb_restart_menu() {
-    echo ">>> 正在赋权并重启 sing-box..."
-    sb_do_restart
+mh_restart_menu() {
+    echo ">>> 正在重启 mihomo..."
+    mh_do_restart
     echo ">>> 重启完成！"
 }
 
 # 4. 看日志
-sb_view_logs() {
-    echo ">>> 正在实时滚动输出 sing-box 运行日志 (按 Ctrl+C 退出)："
-    journalctl -u sing-box -n 20 -f
+mh_view_logs() {
+    echo ">>> 正在实时滚动输出 mihomo 运行日志 (按 Ctrl+C 退出)："
+    journalctl -u mihomo -n 20 -f
 }
 
 while true; do
     echo ""
     echo "=============================="
-    echo "  sing-box (reF1nd) 管理菜单"
+    echo "  mihomo (MetaCubeX) 管理菜单"
     echo "=============================="
-    echo "  1. 安装 / 升级 (reF1nd 最新正式版)"
+    echo "  1. 安装 / 升级 (最新正式版)"
     echo "  2. 远程下载并更新配置"
     echo "  3. 重启服务"
     echo "  4. 查看实时日志"
-    echo "  5. 安装 / 升级 (reF1nd 最新测试版)"
+    echo "  5. 安装 / 升级 (Alpha 测试版)"
     echo "  6. 指定版本安装 / 降级"
     echo "  0. 退出"
     echo "=============================="
     read -rp "请输入数字 [0-6]: " choice
     echo ""
     case "$choice" in
-        1) sb_install release ;;
-        2) sb_update_config ;;
-        3) sb_restart_menu ;;
-        4) sb_view_logs ;;
-        5) sb_install beta ;;
-        6) sb_install select ;;
+        1) mh_install release ;;
+        2) mh_update_config ;;
+        3) mh_restart_menu ;;
+        4) mh_view_logs ;;
+        5) mh_install beta ;;
+        6) mh_install select ;;
         0) exit 0 ;;
         *) echo "输入无效，请输入 0 到 6 之间的数字。" ;;
     esac
