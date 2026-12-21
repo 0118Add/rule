@@ -102,10 +102,6 @@ sed -i 's/root:::0:99999:7:::/root:$1$V4UetPzk$CYXluq4wUazHjmCDBCqXF.::0:99999:7
 # golang 27.x
 git clone https://github.com/sbwml/packages_lang_golang -b 27.x feeds/packages/lang/golang
 
-# rust
-rm -rf feeds/packages/lang/rust
-git clone https://github.com/sbwml/packages_lang_rust feeds/packages/lang/rust
-
 # 预编译 node
 git clone --depth=1 -b packages-25.12 https://github.com/sbwml/feeds_packages_lang_node-prebuilt feeds/packages/lang/node
 
