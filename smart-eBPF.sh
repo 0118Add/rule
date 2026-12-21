@@ -1,12 +1,12 @@
-#!/bin/bash
+#!/bin/sh
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "错误：请先切换到 root 用户再运行（Ubuntu 请先输入 sudo -i）"
     exit 1
 fi
 
-SELF_PATH=$(readlink -f "$0")
-if [ "$SELF_PATH" != "/usr/local/bin/mh" ]; then
+SELF_PATH=$(readlink -f "$0" 2>/dev/null || echo "$0")
+if [ "$SELF_PATH" != "/usr/local/bin/mh" ] && [ -f "$SELF_PATH" ]; then
     cp -f "$SELF_PATH" /usr/local/bin/mh
     chmod +x /usr/local/bin/mh
 fi
@@ -18,11 +18,9 @@ mh_do_restart() {
 
 # 辅助函数：检测系统架构并匹配资产关键词
 mh_get_arch_pattern() {
-    local machine
     machine=$(uname -m)
     case "$machine" in
         x86_64|amd64)
-            # 优先匹配兼容版或 v1/v2，避免老旧 CPU 出现 Illegal instruction
             echo "linux-amd64"
             ;;
         aarch64|arm64)
@@ -45,7 +43,7 @@ mh_get_arch_pattern() {
 
 # 核心安装函数：支持指定模式 (latest | prerelease | select)
 mh_install() {
-    local mode="${1:-latest}"
+    mode="${1:-latest}"
 
     echo ">>> [1/3] 正在检查环境与系统架构..."
     for cmd in curl tar gzip unzip; do
@@ -55,81 +53,69 @@ mh_install() {
         fi
     done
 
-    local arch_pat
     arch_pat=$(mh_get_arch_pattern)
-    local repo="liuran001/mihomo"
-    local gh_web="https://github.com"
-    local gh_proxy="https://gh-proxy.com"
-    local api_url="https://github.com{repo}/releases?per_page=20"
+    repo="liuran001/mihomo"
+    gh_web="https://github.com"
+    gh_proxy="https://gh-proxy.com"
+    api_url="https://github.com{repo}/releases?per_page=20"
 
     echo ">>> 正在从 ${repo} 检索可用版本列表..."
-    local releases_json
     releases_json=$(curl -fsSL --connect-timeout 10 "$api_url" 2>/dev/null)
 
-    # 提取所有 Release 的 tag_name 与 assets 下载链接
-    local target_tag=""
-    local download_url=""
+    target_tag=""
+    download_url=""
 
     if [ -n "$releases_json" ]; then
-        local all_tags
-        mapfile -t all_tags < <(echo "$releases_json" | grep -oE '"tag_name":[[:space:]]*"[^"]+"' | cut -d'"' -f4)
+        all_tags_raw=$(echo "$releases_json" | grep -oE '"tag_name":[[:space:]]*"[^"]+"' | cut -d'"' -f4)
 
-        if [ "$mode" = "select" ] && [ ${#all_tags[@]} -gt 0 ]; then
+        if [ "$mode" = "select" ] && [ -n "$all_tags_raw" ]; then
+            tags_filtered=$(echo "$all_tags_raw" | head -n 15)
             echo ""
-            echo "=== 可选版本列表 (最近 ${#all_tags[@]} 个版本，按新到旧排列) ==="
-            for i in "${!all_tags[@]}"; do
-                printf "  %2d. %s\n" $((i+1)) "${all_tags[$i]}"
-            done
+            echo "=== 可选版本列表 (最近 15 个版本，按新到旧排列) ==="
+            idx=0
+            while IFS= read -r tag_item; do
+                [ -z "$tag_item" ] && continue
+                idx=$((idx + 1))
+                printf "  %2d. %s\n" "$idx" "$tag_item"
+            done <<EOF
+$tags_filtered
+EOF
             echo "   0. 手动输入其他版本号 / 标签"
             echo "==================================================="
 
-            local ver_choice
-            read -rp "请选择序号 [0-${#all_tags[@]}]: " ver_choice
+            printf "请选择序号 [0-%d]: " "$idx"
+            read -r ver_choice
 
-            if [[ "$ver_choice" =~ ^[0-9]+$ ]] && [ "$ver_choice" -ge 1 ] && [ "$ver_choice" -le "${#all_tags[@]}" ]; then
-                target_tag="${all_tags[$((ver_choice-1))]}"
+            if [ "$ver_choice" -ge 1 ] 2>/dev/null && [ "$ver_choice" -le "$idx" ] 2>/dev/null; then
+                target_tag=$(echo "$tags_filtered" | sed -n "${ver_choice}p")
             elif [ "$ver_choice" != "0" ]; then
                 echo ">>> 输入无效，已取消操作。"
                 return 1
             fi
-        elif [ "$mode" = "prerelease" ] && [ ${#all_tags[@]} -gt 0 ]; then
-            # 筛选包含 alpha/beta/rc/Prerelease 的最新标签，若无则取第一个
-            for t in "${all_tags[@]}"; do
-                if echo "$t" | grep -qiE '(alpha|beta|rc|prerelease)'; then
-                    target_tag="$t"
-                    break
-                fi
-            done
-            [ -z "$target_tag" ] && target_tag="${all_tags[0]}"
-        elif [ ${#all_tags[@]} -gt 0 ]; then
-            # 默认最新正式版（排除预发布，若全为预发布则回退到最新）
-            for t in "${all_tags[@]}"; do
-                if ! echo "$t" | grep -qiE '(alpha|beta|rc|prerelease)'; then
-                    target_tag="$t"
-                    break
-                fi
-            done
-            [ -z "$target_tag" ] && target_tag="${all_tags[0]}"
+        elif [ "$mode" = "prerelease" ] && [ -n "$all_tags_raw" ]; then
+            target_tag=$(echo "$all_tags_raw" | grep -iE '(alpha|beta|rc|prerelease)' | head -n 1)
+            [ -z "$target_tag" ] && target_tag=$(echo "$all_tags_raw" | head -n 1)
+        elif [ -n "$all_tags_raw" ]; then
+            target_tag=$(echo "$all_tags_raw" | grep -viE '(alpha|beta|rc|prerelease)' | head -n 1)
+            [ -z "$target_tag" ] && target_tag=$(echo "$all_tags_raw" | head -n 1)
         fi
     fi
 
     # 手动输入兜底
     if [ -z "$target_tag" ]; then
         echo ">>> 未自动获取到版本，请手动输入目标 Tag（例如 Prerelease-Alpha 或 v1.19.x）："
-        read -rp "Tag 名称: " target_tag
+        printf "Tag 名称: "
+        read -r target_tag
         [ -z "$target_tag" ] && return 1
     fi
 
     echo ">>> 锁定目标版本: ${target_tag} (匹配架构: ${arch_pat})"
 
     # 从 Release API 获取该 Tag 下匹配架构的精准资产链接
-    local tag_api="https://github.com{repo}/releases/tags/${target_tag}"
-    local tag_json
+    tag_api="https://github.com{repo}/releases/tags/${target_tag}"
     tag_json=$(curl -fsSL --connect-timeout 10 "$tag_api" 2>/dev/null)
 
     if [ -n "$tag_json" ]; then
-        # 优先匹配不带 v3/go 等特殊后缀的标准包，或匹配列表中的第一个对应架构包
-        local candidate_urls
         candidate_urls=$(echo "$tag_json" | grep -oE '"browser_download_url":[[:space:]]*"[^"]+"' | cut -d'"' -f4 | grep -i "${arch_pat}" | grep -vE '\.(deb|rpm|sha256|txt)$')
         download_url=$(echo "$candidate_urls" | grep -E "${arch_pat}(-v1|-compatible)?(-[a-zA-Z0-9._-]+)?\.(gz|tar\.gz|zip)$" | head -n 1)
         [ -z "$download_url" ] && download_url=$(echo "$candidate_urls" | head -n 1)
@@ -138,7 +124,8 @@ mh_install() {
     # 若 API 获取链接失败，允许手动粘贴下载链接或按常见命名拼接
     if [ -z "$download_url" ]; then
         echo ">>> 未能自动匹配资产包，请直接粘贴该版本的 GitHub 下载链接（或回车尝试默认命名）："
-        read -rp "下载链接: " manual_url
+        printf "下载链接: "
+        read -r manual_url
         if [ -n "$manual_url" ]; then
             download_url="$manual_url"
         else
@@ -146,9 +133,8 @@ mh_install() {
         fi
     fi
 
-    local pkg_name
     pkg_name=$(basename "$download_url")
-    local tmp_pkg="/tmp/${pkg_name}"
+    tmp_pkg="/tmp/${pkg_name}"
 
     echo ">>> [2/3] 正在下载内核包: ${pkg_name}..."
     if ! curl -fSL --connect-timeout 10 "$download_url" -o "$tmp_pkg" 2>/dev/null; then
@@ -165,20 +151,31 @@ mh_install() {
 
     case "$pkg_name" in
         *.tar.gz|*.tgz)
-            tar -xzf "$tmp_pkg" -C /tmp/mh_extract || { echo ">>> 解压失败！"; rm -rf "$tmp_pkg" /tmp/mh_extract; return 1; }
+            if ! tar -xzf "$tmp_pkg" -C /tmp/mh_extract; then
+                echo ">>> 解压失败！"
+                rm -rf "$tmp_pkg" /tmp/mh_extract
+                return 1
+            fi
             ;;
         *.gz)
-            gunzip -c "$tmp_pkg" > /tmp/mh_extract/mihomo || { echo ">>> 解压失败！"; rm -rf "$tmp_pkg" /tmp/mh_extract; return 1; }
+            if ! gunzip -c "$tmp_pkg" > /tmp/mh_extract/mihomo; then
+                echo ">>> 解压失败！"
+                rm -rf "$tmp_pkg" /tmp/mh_extract
+                return 1
+            fi
             ;;
         *.zip)
-            unzip -q "$tmp_pkg" -d /tmp/mh_extract || { echo ">>> 解压失败！"; rm -rf "$tmp_pkg" /tmp/mh_extract; return 1; }
+            if ! unzip -q "$tmp_pkg" -d /tmp/mh_extract; then
+                echo ">>> 解压失败！"
+                rm -rf "$tmp_pkg" /tmp/mh_extract
+                return 1
+            fi
             ;;
         *)
             cp -f "$tmp_pkg" /tmp/mh_extract/mihomo
             ;;
     esac
 
-    local bin_file
     bin_file=$(find /tmp/mh_extract -type f \( -name "mihomo*" -o -name "clash*" \) | head -n 1)
     if [ -z "$bin_file" ]; then
         echo ">>> 压缩包内未找到 mihomo 可执行文件！"
@@ -221,7 +218,6 @@ net.ipv6.conf.all.forwarding=1
 SYSCTL
     sysctl -p /etc/sysctl.d/99-mihomo.conf >/dev/null 2>&1 || true
 
-    # 若尚无配置文件，提示用户导入
     if [ ! -f "/etc/mihomo/config.yaml" ]; then
         echo ">>> 提示：当前 /etc/mihomo/config.yaml 不存在，请随后选择菜单 [2] 导入配置。"
     else
@@ -243,12 +239,14 @@ mh_update_config() {
     if [ -s "$URL_FILE" ]; then
         SAVED_URL=$(cat "$URL_FILE")
         echo "当前已保存的配置链接: $SAVED_URL"
-        read -rp "直接按回车使用此链接，或粘贴新的配置文件链接替换: " NEW_URL
+        printf "直接按回车使用此链接，或粘贴新的配置文件链接替换: "
+        read -r NEW_URL
         if [ -n "$NEW_URL" ]; then
             echo "$NEW_URL" > "$URL_FILE"
         fi
     else
-        read -rp "请输入你的配置文件（YAML）下载链接: " SUB_URL
+        printf "请输入你的配置文件（YAML）下载链接: "
+        read -r SUB_URL
         if [ -z "$SUB_URL" ]; then
             echo "错误：链接不能为空！"
             return 1
@@ -312,7 +310,8 @@ while true; do
     echo "  6. 指定版本安装 / 降级"
     echo "  0. 退出"
     echo "========================================"
-    read -rp "请输入数字 [0-6]: " choice
+    printf "请输入数字 [0-6]: "
+    read -r choice
     echo ""
     case "$choice" in
         1) mh_install latest ;;
