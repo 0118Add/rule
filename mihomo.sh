@@ -105,12 +105,14 @@ mh_install() {
     pkg_name=""
 
     if [ "$target_tag" = "Prerelease-Alpha" ]; then
-        alpha_name=$(curl -fsSL --connect-timeout 10 "https://github.com{repo}/releases/tags/Prerelease-Alpha" 2>/dev/null | \
-                     grep -oE "\"name\":[[:space:]]*\"mihomo-linux-${arch_suffix}-alpha-[^\"]+\.gz\"" | head -n 1 | cut -d'"' -f4)
-        if [ -n "$alpha_name" ]; then
-            pkg_name="$alpha_name"
+        ver_url="${gh_web}/${repo}/releases/download/Prerelease-Alpha/version.txt"
+        alpha_ver=$(curl -fsSL --connect-timeout 10 "$ver_url" 2>/dev/null || \
+                    curl -fsSL --connect-timeout 15 "${gh_proxy}/${ver_url}" 2>/dev/null)
+        alpha_ver=$(printf '%s' "$alpha_ver" | tr -d '[:space:]')
+        if [ -n "$alpha_ver" ]; then
+            pkg_name="mihomo-linux-${arch_suffix}-${alpha_ver}.gz"
         else
-            echo ">>> 无法自动获取 Alpha 文件名，请手动指定正式版本号。"
+            echo ">>> 无法自动获取 Alpha 版本号，请检查网络或手动指定正式版本号。"
             return 1
         fi
     else
