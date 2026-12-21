@@ -216,6 +216,17 @@ sed -i '/PKG_INSTALL:=/iPKG_FIXUP:=autoreconf' package/libs/libnftnl/Makefile
 #curl -sSL https://raw.githubusercontent.com/mufeng05/turboacc/main/add_turboacc.sh -o add_turboacc.sh && bash add_turboacc.sh
 #sed -i 's/Turbo ACC 网络加速/网络加速/g' package/turboacc/luci-app-turboacc/po/zh_Hans/turboacc.po
 
+# 强制剥离 FlowCone 链接器中的 ccache 前缀（无视全局 CCACHE 状态）
+FLOWCONE_MK="package/FlowCone/openwrt/flowcone/Makefile"
+if [ -f "$FLOWCONE_MK" ]; then
+    sed -i 's/LINKER="$(TARGET_CC)"/LINKER="$(TARGET_CROSS)gcc"/g' "$FLOWCONE_MK"
+    sed -i 's/CC_$(RUST_TARGET_UPPER)="$(TARGET_CC)"/CC_$(RUST_TARGET_UPPER)="$(TARGET_CROSS)gcc"/g' "$FLOWCONE_MK"
+    sed -i 's/CXX_$(RUST_TARGET_UPPER)="$(TARGET_CXX)"/CXX_$(RUST_TARGET_UPPER)="$(TARGET_CROSS)g++"/g' "$FLOWCONE_MK"
+    echo "✅ 已强制修正 FlowCone Makefile 链接器"
+else
+    echo "⚠️ 未找到 $FLOWCONE_MK，请检查 FlowCone 仓库存放路径！"
+fi
+
 # 移除luci-app-attendedsysupgrade
 sed -i '18d' feeds/luci/collections/luci-nginx/Makefile
 sed -i '17d' feeds/luci/collections/luci/Makefile
