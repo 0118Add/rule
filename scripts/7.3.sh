@@ -120,7 +120,7 @@ wget -O ./package/default-settings/default/zzz-default-settings https://raw.gith
 git clone -b dev --depth 1 https://github.com/vernesong/OpenClash package/OpenClash
 
 # Shared for PassWall and ShadowsocksR Plus+
-git clone --depth 1 -b dev https://github.com/fw876/helloworld package/helloworld
+git clone --depth=1 -b dev https://github.com/fw876/helloworld package/helloworld
 #git clone https://github.com/Openwrt-Passwall/openwrt-passwall-packages package/passwall-packages -b main
 git_sparse_clone main https://github.com/Openwrt-Passwall/openwrt-passwall-packages v2ray-geodata sing-box xray-core
 
