@@ -16,32 +16,18 @@ mh_do_restart() {
     systemctl restart mihomo
 }
 
-# 辅助函数：检测系统架构并匹配资产关键词
 mh_get_arch_pattern() {
     machine=$(uname -m)
     case "$machine" in
-        x86_64|amd64)
-            echo "linux-amd64"
-            ;;
-        aarch64|arm64)
-            echo "linux-arm64"
-            ;;
-        armv7l|armv7)
-            echo "linux-armv7"
-            ;;
-        mips64el)
-            echo "linux-mips64le"
-            ;;
-        mipsel)
-            echo "linux-mipsle"
-            ;;
-        *)
-            echo "linux-${machine}"
-            ;;
+        x86_64|amd64) echo "linux-amd64" ;;
+        aarch64|arm64) echo "linux-arm64" ;;
+        armv7l|armv7) echo "linux-armv7" ;;
+        mips64el) echo "linux-mips64le" ;;
+        mipsel) echo "linux-mipsle" ;;
+        *) echo "linux-${machine}" ;;
     esac
 }
 
-# 核心安装函数：支持指定模式 (latest | prerelease | select)
 mh_install() {
     mode="${1:-latest}"
 
@@ -101,7 +87,6 @@ EOF
         fi
     fi
 
-    # 手动输入兜底
     if [ -z "$target_tag" ]; then
         echo ">>> 未自动获取到版本，请手动输入目标 Tag（例如 Prerelease-Alpha 或 v1.19.x）："
         printf "Tag 名称: "
@@ -111,7 +96,6 @@ EOF
 
     echo ">>> 锁定目标版本: ${target_tag} (匹配架构: ${arch_pat})"
 
-    # 从 Release API 获取该 Tag 下匹配架构的精准资产链接
     tag_api="https://github.com{repo}/releases/tags/${target_tag}"
     tag_json=$(curl -fsSL --connect-timeout 10 "$tag_api" 2>/dev/null)
 
@@ -121,7 +105,6 @@ EOF
         [ -z "$download_url" ] && download_url=$(echo "$candidate_urls" | head -n 1)
     fi
 
-    # 若 API 获取链接失败，允许手动粘贴下载链接或按常见命名拼接
     if [ -z "$download_url" ]; then
         echo ">>> 未能自动匹配资产包，请直接粘贴该版本的 GitHub 下载链接（或回车尝试默认命名）："
         printf "下载链接: "
@@ -187,12 +170,11 @@ EOF
     chmod +x /usr/local/bin/mihomo
     rm -rf "$tmp_pkg" /tmp/mh_extract
 
-    # 配置 systemd 服务（使用 root 运行以完整支持 eBPF map 挂载与 TUN 网卡创建）
     if [ ! -f "/etc/systemd/system/mihomo.service" ]; then
         cat > /etc/systemd/system/mihomo.service <<'UNIT'
 [Unit]
 Description=mihomo Daemon (smart + eBPF + Tailscale)
-Documentation=https://github.com/liuran001/mihomo
+Documentation=https://github.com
 After=network.target nss-lookup.target network-online.target
 
 [Service]
@@ -228,7 +210,6 @@ SYSCTL
     /usr/local/bin/mihomo -v
 }
 
-# 2. 从 GitHub 远程下载并更新配置
 mh_update_config() {
     mkdir -p /etc/mihomo
     URL_FILE="/etc/mihomo/config.url"
@@ -284,14 +265,12 @@ mh_update_config() {
     fi
 }
 
-# 3. 重启
 mh_restart_menu() {
     echo ">>> 正在重启 mihomo..."
     mh_do_restart
     echo ">>> 重启完成！"
 }
 
-# 4. 看日志
 mh_view_logs() {
     echo ">>> 正在实时滚动输出 mihomo 运行日志 (按 Ctrl+C 退出)："
     journalctl -u mihomo -n 30 -f
