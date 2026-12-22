@@ -1,12 +1,12 @@
-#!/bin/bash
+#!/bin/sh
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "错误：请先切换到 root 用户再运行（Ubuntu 请先输入 sudo -i）"
     exit 1
 fi
 
-SELF_PATH=$(readlink -f "$0")
-if [ "$SELF_PATH" != "/usr/local/bin/concord-mgr" ]; then
+SELF_PATH=$(readlink -f "$0" 2>/dev/null || echo "$0")
+if [ "$SELF_PATH" != "/usr/local/bin/concord-mgr" ] && [ -f "$SELF_PATH" ]; then
     cp -f "$SELF_PATH" /usr/local/bin/concord-mgr
     chmod +x /usr/local/bin/concord-mgr
     echo ">>> 已注册快捷管理命令，后续可直接在终端输入 concord-mgr 打开菜单。"
@@ -29,16 +29,25 @@ concord_install() {
 
     raw_arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
     target_triple=""
+    fallback_triple=""
     case "$raw_arch" in
-        amd64|x86_64)  target_triple="x86_64-unknown-linux-gnu" ;;
-        arm64|aarch64) target_triple="aarch64-unknown-linux-gnu" ;;
+        amd64|x86_64)
+            # 优先使用 musl 静态兼容版本，避免 GLIBC 版本过低及老旧 CPU 指令集不兼容问题
+            target_triple="x86_64-unknown-linux-musl"
+            fallback_triple="x86_64-unknown-linux-gnu"
+            ;;
+        arm64|aarch64)
+            target_triple="aarch64-unknown-linux-musl"
+            fallback_triple="aarch64-unknown-linux-gnu"
+            ;;
         *)
             echo "错误：Concord 官方目前仅支持 x86_64 和 arm64 架构（当前架构: $raw_arch）。"
             return 1
             ;;
     esac
 
-    gh_web="https://github.com"
+    gh_host="github.com"
+    gh_web="https://${gh_host}"
     gh_proxy="https://gh-proxy.com"
     repo="concord-net/concord"
     git_url="${gh_web}/${repo}.git"
@@ -103,63 +112,73 @@ concord_install() {
     fi
 
     file_ver=$(printf "%s" "$target_tag" | tr '+' '.')
-    bin_name="concord-${file_ver}-${target_triple}"
-    pkg_name="${bin_name}.tar.gz"
-    raw_bin_url="${gh_web}/${repo}/releases/download/${target_tag}/${bin_name}"
-    raw_pkg_url="${gh_web}/${repo}/releases/download/${target_tag}/${pkg_name}"
 
-    tmp_bin="/tmp/${bin_name}"
-    tmp_pkg="/tmp/${pkg_name}"
+    # 候选资产列表：优先 musl 兼容单文件/压缩包，其次 gnu 兼容版本
+    bin_musl="concord-${file_ver}-${target_triple}"
+    pkg_musl="${bin_musl}.tar.gz"
+    bin_gnu="concord-${file_ver}-${fallback_triple}"
+    pkg_gnu="${bin_gnu}.tar.gz"
 
-    echo ">>> 锁定 Concord 目标版本: ${target_tag} (${target_triple})"
-    echo ">>> [2/3] 正在下载内核文件..."
+    echo ">>> 锁定 Concord 目标版本: ${target_tag} (优先兼容架构: ${target_triple})"
+    echo ">>> [2/3] 正在尝试下载兼容内核包..."
 
-    dl_mode="bin"
-    if ! curl -fSL --connect-timeout 10 "$raw_bin_url" -o "$tmp_bin" 2>/dev/null; then
-        if ! curl -fSL --connect-timeout 15 "${gh_proxy}/${raw_bin_url}" -o "$tmp_bin" 2>/dev/null; then
-            echo ">>> 单文件下载未命中，尝试下载完整归档包 (.tar.gz)..."
-            dl_mode="pkg"
-            if ! curl -fSL --connect-timeout 10 "$raw_pkg_url" -o "$tmp_pkg" 2>/dev/null; then
-                if ! curl -fSL --connect-timeout 15 "${gh_proxy}/${raw_pkg_url}" -o "$tmp_pkg"; then
-                    echo ">>> 内核包下载失败！请检查网络、代理状态或确认该版本号是否存在。"
-                    rm -f "$tmp_bin" "$tmp_pkg"
-                    return 1
-                fi
-            fi
+    dl_success=0
+    dl_is_pkg=0
+    tmp_file="/tmp/concord_download.tmp"
+    rm -f "$tmp_file"
+
+    for candidate in "$bin_musl" "$pkg_musl" "$bin_gnu" "$pkg_gnu"; do
+        cand_url="${gh_web}/${repo}/releases/download/${target_tag}/${candidate}"
+        echo ">>> 尝试获取: ${candidate} ..."
+        if curl -fSL --connect-timeout 8 "$cand_url" -o "$tmp_file" 2>/dev/null || \
+           curl -fSL --connect-timeout 12 "${gh_proxy}/${cand_url}" -o "$tmp_file" 2>/dev/null; then
+            dl_success=1
+            case "$candidate" in
+                *.tar.gz) dl_is_pkg=1 ;;
+                *)        dl_is_pkg=0 ;;
+            esac
+            echo ">>> 成功匹配并下载: ${candidate}"
+            break
         fi
+    done
+
+    if [ "$dl_success" -ne 1 ]; then
+        echo ">>> 所有兼容包均下载失败！请检查网络、代理状态或确认该版本号是否存在。"
+        rm -f "$tmp_file"
+        return 1
     fi
 
     echo ">>> 正在安装 Concord 内核..."
-    if [ "$dl_mode" = "bin" ]; then
-        mv -f "$tmp_bin" /usr/bin/concord
+    if [ "$dl_is_pkg" -eq 0 ]; then
+        mv -f "$tmp_file" /usr/bin/concord
         chmod +x /usr/bin/concord
     else
         rm -rf /tmp/concord_extract && mkdir -p /tmp/concord_extract
-        if ! tar -xzf "$tmp_pkg" -C /tmp/concord_extract; then
+        if ! tar -xzf "$tmp_file" -C /tmp/concord_extract; then
             echo ">>> 解压失败，安装包可能已损坏！"
-            rm -rf "$tmp_pkg" /tmp/concord_extract
+            rm -rf "$tmp_file" /tmp/concord_extract
             return 1
         fi
 
         bin_file=$(find /tmp/concord_extract -type f -name "concord*" ! -name "*.so*" | head -n 1)
         if [ -z "$bin_file" ]; then
             echo ">>> 压缩包内未找到 concord 主程序！"
-            rm -rf "$tmp_pkg" /tmp/concord_extract
+            rm -rf "$tmp_file" /tmp/concord_extract
             return 1
         fi
 
         mv -f "$bin_file" /usr/bin/concord
         chmod +x /usr/bin/concord
         find /tmp/concord_extract -type f -name "*.so*" -exec mv -f {} /usr/bin/ \; 2>/dev/null || true
-        rm -rf "$tmp_pkg" /tmp/concord_extract
+        rm -rf "$tmp_file" /tmp/concord_extract
     fi
 
     id -u concord >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin concord
     if [ ! -f "/etc/systemd/system/concord.service" ] && [ ! -f "/lib/systemd/system/concord.service" ]; then
-        cat > /etc/systemd/system/concord.service <<'UNIT'
+        cat > /etc/systemd/system/concord.service <<UNIT
 [Unit]
 Description=Concord Proxy Service
-Documentation=https://github.com
+Documentation=https://${gh_host}/${repo}
 After=network.target nss-lookup.target network-online.target
 
 [Service]
@@ -185,7 +204,7 @@ UNIT
     sysctl -p /etc/sysctl.d/99-concord.conf >/dev/null 2>&1 || true
     concord_do_restart
 
-    echo ">>> Concord 内核安装/切换完成！当前状态："
+    echo ">>> Concord 内核安装/切换完成！验证运行状态："
     concord --version 2>/dev/null || concord -h | head -n 2
 }
 
