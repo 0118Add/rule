@@ -185,13 +185,13 @@ ln -sf ../../../feeds/luci/applications/luci-app-ramfree ./package/feeds/luci/lu
 cp -rf immortalwrt-luci/applications/luci-app-unblockneteasemusic feeds/luci/applications/luci-app-unblockneteasemusic
 ln -sf ../../../feeds/luci/applications/luci-app-unblockneteasemusic ./package/feeds/luci/luci-app-unblockneteasemusic
 git clone --depth=1 -b master https://github.com/immortalwrt/packages.git immortalwrt-packages
+cp -rf immortalwrt-packages/lang/rust feeds/packages/lang/rust
+ln -sf ../../../feeds/packages/lang/rust ./package/feeds/packages/rust
 cp -rf immortalwrt-packages/net/msd_lite feeds/packages/net/msd_lite
 ln -sf ../../../feeds/packages/net/msd_lite ./package/feeds/packages/msd_lite
 #cp -rf immortalwrt-packages/net/sing-box feeds/packages/net/sing-box
 #ln -sf ../../../feeds/packages/net/sing-box ./package/feeds/packages/sing-box
 git clone --depth=1 -b master https://github.com/coolsnowwolf/packages.git lean-packages
-cp -rf lean-packages/lang/rust feeds/packages/lang/rust
-ln -sf ../../../feeds/packages/lang/rust ./package/feeds/packages/rust
 cp -rf lean-packages/net/3proxy feeds/packages/net/3proxy
 ln -sf ../../../feeds/packages/net/3proxy ./package/feeds/packages/3proxy
 cp -rf lean-packages/net/kcptun feeds/packages/net/kcptun
