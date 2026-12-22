@@ -14,6 +14,7 @@ on:
           - 'openwrt-main'
           - 'openwrt-25.12'
           - 'openwrt-kernel-7.3'       
+          - 'openwrt-kernel-7.4'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -81,6 +82,14 @@ jobs:
           echo "TARGET_PATTERN=*generic-rootfs.tar.gz" >> $GITHUB_ENV
           echo "TARGET_PATTERN=*squashfs-combined-*.img.gz" >> $GITHUB_ENV
           echo "DIY_P2_SH=scripts/7.3.sh" >> $GITHUB_ENV
+
+        elif [[ "$ID" == "openwrt-kernel-7.4" ]]; then
+          echo "REPO_URL=https://github.com/graysky2/openwrt" >> $GITHUB_ENV
+          echo "REPO_BRANCH=kernel-7.4" >> $GITHUB_ENV
+          echo "CONFIG_FILE=configs/7.3.config" >> $GITHUB_ENV
+          echo "TARGET_PATTERN=*generic-rootfs.tar.gz" >> $GITHUB_ENV
+          echo "TARGET_PATTERN=*squashfs-combined-*.img.gz" >> $GITHUB_ENV
+          echo "DIY_P2_SH=scripts/7.3.sh" >> $GITHUB_ENV        
         fi
 
     - name: 3. 空间清理与 I/O 优化
