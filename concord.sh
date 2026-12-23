@@ -10,8 +10,23 @@ if [ "$SELF_PATH" != "/usr/local/bin/concord-mgr" ] && [ -f "$SELF_PATH" ]; then
     mkdir -p /usr/local/bin
     cp -f "$SELF_PATH" /usr/local/bin/concord-mgr
     chmod +x /usr/local/bin/concord-mgr
-    echo ">>> 已注册快捷管理命令，后续可直接在终端输入 concord-mgr 打开菜单。"
 fi
+
+# 多节点加速下载辅助函数
+dl_with_mirrors() {
+    target_url="$1"
+    out_file="$2"
+    if curl -fsSL --connect-timeout 8 "$target_url" -o "$out_file" 2>/dev/null; then
+        return 0
+    fi
+    for mirror in "https://ghfast.top" "https://ghproxy.net" "https://gh-proxy.com" "https://ghproxy.com"; do
+        echo ">>> 尝试加速节点: ${mirror} ..."
+        if curl -fsSL --connect-timeout 12 "${mirror}/${target_url}" -o "$out_file" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
 
 concord_do_restart() {
     mkdir -p /etc/concord /var/lib/concord /var/log
@@ -42,13 +57,17 @@ concord_install() {
 
     gh_host="github.com"
     gh_web="https://${gh_host}"
-    gh_proxy="https://gh-proxy.com"
     repo="concord-net/concord"
     git_url="${gh_web}/${repo}.git"
 
     echo ">>> 正在从仓库检索可用版本列表..."
-    tags_list=$(git ls-remote --tags --refs "$git_url" 2>/dev/null || \
-                git ls-remote --tags --refs "${gh_proxy}/${git_url}" 2>/dev/null)
+    tags_list=$(git ls-remote --tags --refs "$git_url" 2>/dev/null)
+    if [ -z "$tags_list" ]; then
+        for mirror in "https://ghfast.top" "https://ghproxy.net" "https://gh-proxy.com"; do
+            tags_list=$(git ls-remote --tags --refs "${mirror}/${git_url}" 2>/dev/null)
+            [ -n "$tags_list" ] && break
+        done
+    fi
 
     target_tag=""
     if [ -n "$tags_list" ]; then
@@ -101,8 +120,12 @@ concord_install() {
     echo ">>> 正在解析 Release 资产列表..."
 
     assets_url="${gh_web}/${repo}/releases/expanded_assets/${target_tag}"
-    assets_html=$(curl -fsSL --connect-timeout 10 "$assets_url" 2>/dev/null || \
-                  curl -fsSL --connect-timeout 15 "${gh_proxy}/${assets_url}" 2>/dev/null)
+    tmp_html="/tmp/concord_assets.html"
+    assets_html=""
+    if dl_with_mirrors "$assets_url" "$tmp_html"; then
+        assets_html=$(cat "$tmp_html")
+        rm -f "$tmp_html"
+    fi
 
     all_matches=$(echo "$assets_html" | grep -oE "/${repo}/releases/download/[^\"]+" | grep "${arch_prefix}" | grep -vE '\.(sha256|txt|sig)$')
 
@@ -121,14 +144,10 @@ concord_install() {
     tmp_file="/tmp/${pkg_name}"
 
     echo ">>> [2/3] 正在下载内核文件: ${pkg_name}..."
-    if ! curl -fSL --connect-timeout 10 "$download_url" -o "$tmp_file" 2>/dev/null; then
-        echo ">>> 直连超时或未命中，自动切换至加速通道下载..."
-        if ! curl -fSL --connect-timeout 15 "${gh_proxy}/${download_url}" -o "$tmp_file"; then
-            echo ">>> 下载失败！当前 Release 下的可用文件列表如下："
-            echo "$all_matches" | xargs -n 1 basename 2>/dev/null
-            rm -f "$tmp_file"
-            return 1
-        fi
+    if ! dl_with_mirrors "$download_url" "$tmp_file"; then
+        echo ">>> 所有通道均下载失败！请检查网络或配置环境变量 http_proxy 后重试。"
+        rm -f "$tmp_file"
+        return 1
     fi
 
     echo ">>> 正在安装 Concord 内核..."
@@ -218,7 +237,6 @@ concord_update_config() {
     URL_FILE="/etc/concord/config.url"
     CONF_FILE="/etc/concord/config.yaml"
     TMP_FILE="/tmp/concord-test.yaml"
-    GH_PROXY="https://gh-proxy.com"
 
     if [ -s "$URL_FILE" ]; then
         SAVED_URL=$(cat "$URL_FILE")
@@ -241,15 +259,14 @@ concord_update_config() {
     TARGET_URL=$(cat "$URL_FILE")
     echo ">>> 正在下载配置文件..."
 
-    if ! curl -fsSL --connect-timeout 10 "$TARGET_URL" -o "$TMP_FILE" 2>/dev/null; then
-        if echo "$TARGET_URL" | grep -qE '^https://(raw\.githubusercontent\.com|github\.com)/'; then
-            echo ">>> 直连超时，自动切换至加速通道下载..."
-            if ! curl -fsSL --connect-timeout 15 "${GH_PROXY}/${TARGET_URL}" -o "$TMP_FILE"; then
-                echo "错误：配置下载失败（直连与加速均未成功），已保留旧配置。"
-                rm -f "$TMP_FILE"
-                return 1
-            fi
-        else
+    if echo "$TARGET_URL" | grep -qE '^https://(raw\.githubusercontent\.com|github\.com)/'; then
+        if ! dl_with_mirrors "$TARGET_URL" "$TMP_FILE"; then
+            echo "错误：配置下载失败（直连与所有加速节点均未成功），已保留旧配置。"
+            rm -f "$TMP_FILE"
+            return 1
+        fi
+    else
+        if ! curl -fsSL --connect-timeout 15 "$TARGET_URL" -o "$TMP_FILE"; then
             echo "错误：配置下载失败，已保留旧配置。"
             rm -f "$TMP_FILE"
             return 1
