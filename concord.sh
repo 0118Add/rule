@@ -1,47 +1,41 @@
 #!/bin/sh
 
 if [ "$(id -u)" -ne 0 ]; then
-    echo "错误：请先切换到 root 用户再运行（Ubuntu 请先输入 sudo -i）"
+    echo "错误：请先切换到 root 用户再运行"
     exit 1
 fi
 
 SELF_PATH=$(readlink -f "$0" 2>/dev/null || echo "$0")
 if [ "$SELF_PATH" != "/usr/local/bin/concord-mgr" ] && [ -f "$SELF_PATH" ]; then
+    mkdir -p /usr/local/bin
     cp -f "$SELF_PATH" /usr/local/bin/concord-mgr
     chmod +x /usr/local/bin/concord-mgr
     echo ">>> 已注册快捷管理命令，后续可直接在终端输入 concord-mgr 打开菜单。"
 fi
 
 concord_do_restart() {
-    mkdir -p /etc/concord /var/lib/concord
-    id -u concord >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin concord
+    mkdir -p /etc/concord /var/lib/concord /var/log
+    id -u concord >/dev/null 2>&1 || adduser -D -H -s /sbin/nologin concord 2>/dev/null || true
     chown -R concord:concord /etc/concord /var/lib/concord 2>/dev/null || true
-    systemctl restart concord
+    touch /var/log/concord.log
+    chown concord:concord /var/log/concord.log 2>/dev/null || true
+    rc-service concord restart
 }
 
 concord_install() {
     mode="${1:-release}"
 
-    echo ">>> [1/3] 正在检查环境与系统架构..."
-    if ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
-        apt-get update && apt-get install -y curl git tar
-    fi
+    echo ">>> [1/3] 正在检查 Alpine 环境、基础运行库与系统架构..."
+    apk update >/dev/null 2>&1
+    apk add --no-cache curl git tar ca-certificates libstdc++ libgcc libcap >/dev/null 2>&1
 
-    raw_arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
-    target_triple=""
-    fallback_triple=""
+    raw_arch=$(uname -m)
+    arch_prefix=""
     case "$raw_arch" in
-        amd64|x86_64)
-            # 优先使用 musl 静态兼容版本，避免 GLIBC 版本过低及老旧 CPU 指令集不兼容问题
-            target_triple="x86_64-unknown-linux-musl"
-            fallback_triple="x86_64-unknown-linux-gnu"
-            ;;
-        arm64|aarch64)
-            target_triple="aarch64-unknown-linux-musl"
-            fallback_triple="aarch64-unknown-linux-gnu"
-            ;;
+        x86_64|amd64)  arch_prefix="x86_64-unknown-linux" ;;
+        aarch64|arm64) arch_prefix="aarch64-unknown-linux" ;;
         *)
-            echo "错误：Concord 官方目前仅支持 x86_64 和 arm64 架构（当前架构: $raw_arch）。"
+            echo "错误：当前架构 ($raw_arch) 不受支持。"
             return 1
             ;;
     esac
@@ -58,11 +52,8 @@ concord_install() {
 
     target_tag=""
     if [ -n "$tags_list" ]; then
-        if [ "$mode" = "beta" ]; then
-            target_tag=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)' | sort -V | tail -n 1)
-        elif [ "$mode" = "select" ]; then
+        if [ "$mode" = "select" ]; then
             top_tags=$(echo "$tags_list" | awk -F'refs/tags/' '{print $2}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | sort -Vr | head -n 15)
-
             if [ -n "$top_tags" ]; then
                 echo ""
                 echo "=== 可选版本列表 (最近 15 个版本，按新到旧排列) ==="
@@ -79,18 +70,13 @@ concord_install() {
                 read -r ver_choice
 
                 case "$ver_choice" in
-                    ""|*[!0-9]*)
-                        echo ">>> 输入无效，已取消操作。"
-                        return 1
-                        ;;
-                    0)
-                        ;;
+                    ""|*[!0-9]*) echo ">>> 输入无效，已取消操作。"; return 1 ;;
+                    0) ;;
                     *)
                         if [ "$ver_choice" -ge 1 ] && [ "$ver_choice" -le "$max_idx" ]; then
                             target_tag=$(echo "$top_tags" | sed -n "${ver_choice}p")
                         else
-                            echo ">>> 序号超出范围，已取消操作。"
-                            return 1
+                            echo ">>> 序号超出范围，已取消操作。"; return 1
                         fi
                         ;;
                 esac
@@ -101,7 +87,7 @@ concord_install() {
     fi
 
     if [ -z "$target_tag" ]; then
-        echo ">>> 请输入目标版本号（例如 0.1.0 或 v0.1.0 或 v0.1.0+1）："
+        echo ">>> 请输入目标版本号（例如 0.1.0 或 v0.1.0）："
         printf "版本号: "
         read -r input_ver
         [ -z "$input_ver" ] && return 1
@@ -111,104 +97,123 @@ concord_install() {
         esac
     fi
 
-    file_ver=$(printf "%s" "$target_tag" | tr '+' '.')
+    echo ">>> 锁定 Concord 目标版本: ${target_tag} (匹配架构: ${arch_prefix}-musl)"
+    echo ">>> 正在解析 Release 资产列表..."
 
-    # 候选资产列表：优先 musl 兼容单文件/压缩包，其次 gnu 兼容版本
-    bin_musl="concord-${file_ver}-${target_triple}"
-    pkg_musl="${bin_musl}.tar.gz"
-    bin_gnu="concord-${file_ver}-${fallback_triple}"
-    pkg_gnu="${bin_gnu}.tar.gz"
+    assets_url="${gh_web}/${repo}/releases/expanded_assets/${target_tag}"
+    assets_html=$(curl -fsSL --connect-timeout 10 "$assets_url" 2>/dev/null || \
+                  curl -fsSL --connect-timeout 15 "${gh_proxy}/${assets_url}" 2>/dev/null)
 
-    echo ">>> 锁定 Concord 目标版本: ${target_tag} (优先兼容架构: ${target_triple})"
-    echo ">>> [2/3] 正在尝试下载兼容内核包..."
+    all_matches=$(echo "$assets_html" | grep -oE "/${repo}/releases/download/[^\"]+" | grep "${arch_prefix}" | grep -vE '\.(sha256|txt|sig)$')
 
-    dl_success=0
-    dl_is_pkg=0
-    tmp_file="/tmp/concord_download.tmp"
-    rm -f "$tmp_file"
+    matched_path=$(echo "$all_matches" | grep "musl" | head -n 1)
+    [ -z "$matched_path" ] && matched_path=$(echo "$all_matches" | head -n 1)
 
-    for candidate in "$bin_musl" "$pkg_musl" "$bin_gnu" "$pkg_gnu"; do
-        cand_url="${gh_web}/${repo}/releases/download/${target_tag}/${candidate}"
-        echo ">>> 尝试获取: ${candidate} ..."
-        if curl -fSL --connect-timeout 8 "$cand_url" -o "$tmp_file" 2>/dev/null || \
-           curl -fSL --connect-timeout 12 "${gh_proxy}/${cand_url}" -o "$tmp_file" 2>/dev/null; then
-            dl_success=1
-            case "$candidate" in
-                *.tar.gz) dl_is_pkg=1 ;;
-                *)        dl_is_pkg=0 ;;
-            esac
-            echo ">>> 成功匹配并下载: ${candidate}"
-            break
+    download_url=""
+    if [ -n "$matched_path" ]; then
+        download_url="${gh_web}${matched_path}"
+    else
+        file_ver=$(printf "%s" "$target_tag" | tr '+' '.')
+        download_url="${gh_web}/${repo}/releases/download/${target_tag}/concord-${file_ver}-${arch_prefix}-musl"
+    fi
+
+    pkg_name=$(basename "$download_url")
+    tmp_file="/tmp/${pkg_name}"
+
+    echo ">>> [2/3] 正在下载内核文件: ${pkg_name}..."
+    if ! curl -fSL --connect-timeout 10 "$download_url" -o "$tmp_file" 2>/dev/null; then
+        echo ">>> 直连超时或未命中，自动切换至加速通道下载..."
+        if ! curl -fSL --connect-timeout 15 "${gh_proxy}/${download_url}" -o "$tmp_file"; then
+            echo ">>> 下载失败！当前 Release 下的可用文件列表如下："
+            echo "$all_matches" | xargs -n 1 basename 2>/dev/null
+            rm -f "$tmp_file"
+            return 1
         fi
-    done
-
-    if [ "$dl_success" -ne 1 ]; then
-        echo ">>> 所有兼容包均下载失败！请检查网络、代理状态或确认该版本号是否存在。"
-        rm -f "$tmp_file"
-        return 1
     fi
 
     echo ">>> 正在安装 Concord 内核..."
-    if [ "$dl_is_pkg" -eq 0 ]; then
-        mv -f "$tmp_file" /usr/bin/concord
-        chmod +x /usr/bin/concord
-    else
-        rm -rf /tmp/concord_extract && mkdir -p /tmp/concord_extract
-        if ! tar -xzf "$tmp_file" -C /tmp/concord_extract; then
-            echo ">>> 解压失败，安装包可能已损坏！"
+    case "$pkg_name" in
+        *.tar.gz|*.tgz)
+            rm -rf /tmp/concord_extract && mkdir -p /tmp/concord_extract
+            if ! tar -xzf "$tmp_file" -C /tmp/concord_extract; then
+                echo ">>> 解压失败，安装包可能已损坏！"
+                rm -rf "$tmp_file" /tmp/concord_extract
+                return 1
+            fi
+            bin_file=$(find /tmp/concord_extract -type f -name "concord*" ! -name "*.so*" | head -n 1)
+            if [ -z "$bin_file" ]; then
+                echo ">>> 压缩包内未找到 concord 主程序！"
+                rm -rf "$tmp_file" /tmp/concord_extract
+                return 1
+            fi
+            mv -f "$bin_file" /usr/bin/concord
+            chmod +x /usr/bin/concord
+            find /tmp/concord_extract -type f -name "*.so*" -exec mv -f {} /usr/lib/ \; 2>/dev/null || true
             rm -rf "$tmp_file" /tmp/concord_extract
-            return 1
-        fi
+            ;;
+        *)
+            mv -f "$tmp_file" /usr/bin/concord
+            chmod +x /usr/bin/concord
+            ;;
+    esac
 
-        bin_file=$(find /tmp/concord_extract -type f -name "concord*" ! -name "*.so*" | head -n 1)
-        if [ -z "$bin_file" ]; then
-            echo ">>> 压缩包内未找到 concord 主程序！"
-            rm -rf "$tmp_file" /tmp/concord_extract
-            return 1
-        fi
+    setcap 'cap_net_admin,cap_net_raw,cap_net_bind_service=+ep' /usr/bin/concord 2>/dev/null || true
 
-        mv -f "$bin_file" /usr/bin/concord
-        chmod +x /usr/bin/concord
-        find /tmp/concord_extract -type f -name "*.so*" -exec mv -f {} /usr/bin/ \; 2>/dev/null || true
-        rm -rf "$tmp_file" /tmp/concord_extract
-    fi
+    id -u concord >/dev/null 2>&1 || adduser -D -H -s /sbin/nologin concord 2>/dev/null || true
+    mkdir -p /etc/concord /var/lib/concord /var/log
+    chown -R concord:concord /etc/concord /var/lib/concord
 
-    id -u concord >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin concord
-    if [ ! -f "/etc/systemd/system/concord.service" ] && [ ! -f "/lib/systemd/system/concord.service" ]; then
-        cat > /etc/systemd/system/concord.service <<UNIT
-[Unit]
-Description=Concord Proxy Service
-Documentation=https://${gh_host}/${repo}
-After=network.target nss-lookup.target network-online.target
+    cat > /etc/init.d/concord <<'OPENRC'
+#!/sbin/openrc-run
 
-[Service]
-User=concord
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
-ExecStart=/usr/bin/concord run -d /var/lib/concord -c /etc/concord/config.yaml
-Restart=on-failure
-RestartSec=10s
-LimitNOFILE=infinity
+name="concord"
+description="Concord Proxy Service"
+command="/usr/bin/concord"
+command_args="run -d /var/lib/concord -c /etc/concord/config.yaml"
+command_user="root:root"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/concord.log"
+error_log="/var/log/concord.log"
 
-[Install]
-WantedBy=multi-user.target
-UNIT
-        mkdir -p /var/lib/concord
-        chown -R concord:concord /var/lib/concord
-        systemctl daemon-reload
-    fi
+depend() {
+    need net
+    after firewall
+}
 
-    echo ">>> [3/3] 正在应用配置并重启 Concord 服务..."
-    systemctl enable concord >/dev/null 2>&1
-    echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-concord.conf
+start_pre() {
+    mkdir -p /etc/concord /var/lib/concord
+    touch /var/log/concord.log
+    setcap 'cap_net_admin,cap_net_raw,cap_net_bind_service=+ep' /usr/bin/concord 2>/dev/null || true
+}
+OPENRC
+    chmod +x /etc/init.d/concord
+
+    echo ">>> [3/3] 正在配置开机自启、内核转发并启动 Concord 服务..."
+    rc-update add concord default >/dev/null 2>&1
+    mkdir -p /etc/sysctl.d
+    cat > /etc/sysctl.d/99-concord.conf <<'SYSCTL'
+net.ipv4.ip_forward=1
+net.ipv6.conf.all.forwarding=1
+SYSCTL
     sysctl -p /etc/sysctl.d/99-concord.conf >/dev/null 2>&1 || true
-    concord_do_restart
+
+    if [ -f "/etc/concord/config.yaml" ]; then
+        concord_do_restart
+    else
+        echo ">>> 提示：当前 /etc/concord/config.yaml 不存在，请先运行菜单 [2] 导入配置后再启动服务。"
+    fi
 
     echo ">>> Concord 内核安装/切换完成！验证运行状态："
-    concord --version 2>/dev/null || concord -h | head -n 2
+    /usr/bin/concord --version 2>/dev/null || /usr/bin/concord -h | head -n 2
 }
 
 concord_update_config() {
+    if [ ! -x "/usr/bin/concord" ]; then
+        echo "错误：尚未检测到 /usr/bin/concord 内核！请先选择菜单 [1] 安装内核。"
+        return 1
+    fi
+
     mkdir -p /etc/concord
     URL_FILE="/etc/concord/config.url"
     CONF_FILE="/etc/concord/config.yaml"
@@ -252,7 +257,7 @@ concord_update_config() {
     fi
 
     echo ">>> 正在检查配置语法..."
-    if concord -t -c "$TMP_FILE"; then
+    if /usr/bin/concord -t -c "$TMP_FILE"; then
         mv -f "$TMP_FILE" "$CONF_FILE"
         concord_do_restart
         echo ">>> 配置检查通过！已更新并重启 Concord。"
@@ -271,23 +276,23 @@ concord_restart_menu() {
 
 concord_view_logs() {
     echo ">>> 正在实时滚动输出 Concord 运行日志 (按 Ctrl+C 退出)："
-    journalctl -u concord -n 20 -f
+    touch /var/log/concord.log
+    tail -n 30 -f /var/log/concord.log
 }
 
 while true; do
     echo ""
-    echo "=============================="
-    echo "     Concord 内核管理菜单"
-    echo "=============================="
+    echo "=================================="
+    echo "   Concord (Alpine OpenRC) 管理"
+    echo "=================================="
     echo "  1. 安装 / 升级 (最新正式版)"
     echo "  2. 远程下载并更新配置"
     echo "  3. 重启服务"
     echo "  4. 查看实时日志"
-    echo "  5. 安装 / 升级 (最新测试版)"
-    echo "  6. 指定版本安装 / 降级"
+    echo "  5. 指定版本安装 / 降级"
     echo "  0. 退出"
-    echo "=============================="
-    printf "请输入数字 [0-6]: "
+    echo "=================================="
+    printf "请输入数字 [0-5]: "
     read -r choice
     echo ""
     case "$choice" in
@@ -295,9 +300,8 @@ while true; do
         2) concord_update_config ;;
         3) concord_restart_menu ;;
         4) concord_view_logs ;;
-        5) concord_install beta ;;
-        6) concord_install select ;;
+        5) concord_install select ;;
         0) exit 0 ;;
-        *) echo "输入无效，请输入 0 到 6 之间的数字。" ;;
+        *) echo "输入无效，请输入 0 到 5 之间的数字。" ;;
     esac
 done
