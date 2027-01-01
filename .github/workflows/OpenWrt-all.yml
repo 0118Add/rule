@@ -53,7 +53,7 @@ jobs:
 
         elif [[ "$ID" == "immortalwrt-25.12" ]]; then
           echo "REPO_URL=https://github.com/immortalwrt/immortalwrt" >> $GITHUB_ENV
-          echo "REPO_BRANCH=v25.12.2" >> $GITHUB_ENV
+          echo "REPO_BRANCH=v25.12.3" >> $GITHUB_ENV
           echo "CONFIG_FILE=configs/immortalwrt_25.12.config" >> $GITHUB_ENV
           echo "TARGET_PATTERN=*generic-rootfs.tar.gz" >> $GITHUB_ENV
           echo "TARGET_PATTERN=*squashfs-combined-*.img.gz" >> $GITHUB_ENV
@@ -69,7 +69,7 @@ jobs:
         
         elif [[ "$ID" == "openwrt-25.12" ]]; then
           echo "REPO_URL=https://github.com/openwrt/openwrt" >> $GITHUB_ENV
-          echo "REPO_BRANCH=v25.12.6" >> $GITHUB_ENV
+          echo "REPO_BRANCH=v25.12.7" >> $GITHUB_ENV
           echo "CONFIG_FILE=configs/openwrt_25.12.config" >> $GITHUB_ENV
           echo "TARGET_PATTERN=*generic-rootfs.tar.gz" >> $GITHUB_ENV
           echo "TARGET_PATTERN=*squashfs-combined-*.img.gz" >> $GITHUB_ENV
