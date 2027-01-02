@@ -103,7 +103,7 @@ sed -i 's/root:::0:99999:7:::/root:$1$V4UetPzk$CYXluq4wUazHjmCDBCqXF.::0:99999:7
 git clone https://github.com/sbwml/packages_lang_golang -b 27.x feeds/packages/lang/golang
 
 # 预编译 node
-git clone --depth=1 -b packages-24.10 https://github.com/sbwml/feeds_packages_lang_node-prebuilt feeds/packages/lang/node
+git clone --depth=1 -b packages-25.12 https://github.com/sbwml/feeds_packages_lang_node-prebuilt feeds/packages/lang/node
 
 # autoCore
 git clone https://github.com/sbwml/autocore-arm -b openwrt-25.12 package/autocore
@@ -125,8 +125,8 @@ git clone https://github.com/fw876/helloworld package/helloworld -b dev
 git_sparse_clone main https://github.com/Openwrt-Passwall/openwrt-passwall-packages v2ray-geodata sing-box xray-core
 
 # homeproxy
-#git clone -b dev --depth 1 https://github.com/immortalwrt/homeproxy package/luci-app-homeproxy
-git clone --depth 1 -b master https://github.com/fun200/homeproxy_plus package/luci-app-homeproxy
+git clone -b dev --depth 1 https://github.com/immortalwrt/homeproxy package/luci-app-homeproxy
+#git clone --depth 1 -b master https://github.com/fun200/homeproxy_plus package/luci-app-homeproxy
 #merge_package https://github.com/VIKINGYFY/packages packages/luci-app-homeproxy
 #merge_package https://github.com/VIKINGYFY/packages packages/sing-box
 sed -i "s/ImmortalWrt/OpenWrt/g" package/luci-app-homeproxy/po/zh_Hans/homeproxy.po
@@ -139,9 +139,10 @@ sed -i "s/ImmortalWrt proxy/OpenWrt proxy/g" package/luci-app-homeproxy/htdocs/l
 
 # dae daed
 #git clone https://github.com/kenzok8/openwrt-daede package/daede
-#git clone -b kix --depth 1 https://github.com/QiuSimons/luci-app-dae package/dae
-git clone -b master --depth 1 https://github.com/QiuSimons/luci-app-daeuniverse package/openwrt-daeuniverse
-git clone https://github.com/QiuSimons/vmlinux-btf package/vmlinux-btf
+git clone https://github.com/kenzok8/openwrt-honk package/openwrt-honk
+git clone https://github.com/kenzok8/vmlinux-btf package/vmlinux-btf
+#git clone -b master --depth 1 https://github.com/QiuSimons/luci-app-daeuniverse package/openwrt-daeuniverse
+#git clone https://github.com/QiuSimons/vmlinux-btf package/vmlinux-btf
 
 # bpf-headers - 6.18
 sed -ri "s/(PKG_PATCHVER:=)[^\"]*/\16.18/" package/kernel/bpf-headers/Makefile
@@ -154,7 +155,7 @@ sed -i 's/procd_set_param stdout 1/procd_set_param stdout 0/g' feeds/packages/ut
 sed -i 's/procd_set_param stderr 1/procd_set_param stderr 0/g' feeds/packages/utils/ttyd/files/ttyd.init
 
 # partexp
-git clone https://github.com/sirpdboy/luci-app-partexp package/luci-app-partexp
+git clone https://github.com/sirpdboy/luci-app-partexp package/partexp
 
 # luci-app-filemanager
 git clone https://github.com/sbwml/luci-app-filemanager package/luci-app-filemanager
@@ -244,17 +245,17 @@ curl -fsSL https://raw.githubusercontent.com/immortalwrt/luci/master/modules/luc
 #curl -fsSL https://raw.githubusercontent.com/0118Add/X86_64-Test/main/general/release > package/base-files/files/etc/os-release
 
 # 调用 QiuSimons_honk.sh，并自动清理 Windows 换行符
-BUILD_PATH="$GITHUB_WORKSPACE/patch/QiuSimons_honk.sh"
-if [ -f "$BUILD_PATH" ]; then
-  echo "🧹 正在自动清理 QiuSimons_honk.sh 的 Windows 换行符 (CRLF -> LF)..."
-  sed -i 's/\r$//' "$BUILD_PATH"
+#BUILD_PATH="$GITHUB_WORKSPACE/patch/QiuSimons_honk.sh"
+#if [ -f "$BUILD_PATH" ]; then
+#  echo "🧹 正在自动清理 QiuSimons_honk.sh 的 Windows 换行符 (CRLF -> LF)..."
+#  sed -i 's/\r$//' "$BUILD_PATH"
   
-  echo "🔑 正在赋予 QiuSimons_honk.sh 执行权限..."
-  chmod +x "$BUILD_PATH"  # 加上这行更稳妥
+#  echo "🔑 正在赋予 QiuSimons_honk.sh 执行权限..."
+#  chmod +x "$BUILD_PATH"  # 加上这行更稳妥
   
-  echo "🚀 正在执行 QiuSimons_honk.sh..."
-  bash "$BUILD_PATH"
-fi
+#  echo "🚀 正在执行 QiuSimons_honk.sh..."
+#  bash "$BUILD_PATH"
+#fi
 
 ./scripts/feeds update -i
 ./scripts/feeds install -a
